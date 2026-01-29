@@ -72,16 +72,16 @@ rwh_05 = { package = "raw-window-handle", version = "0.5.2", features = [
 rwh_06 = { package = "raw-window-handle", version = "0.6", features = ["std"] }
 
 # Use Playtron iced fork
-iced = { git = "https://github.com/kora-desktop/iced.git", rev = "" }
-iced_runtime = { git = "https://github.com/kora-desktop/iced.git", rev = "" }
-iced_core = { git = "https://github.com/kora-desktop/iced.git", rev = "" }
-iced_program = { git = "https://github.com/kora-desktop/iced.git", rev = "" }
-iced_renderer = { git = "https://github.com/kora-desktop/iced.git", rev = "" }
-iced_futures = { git = "https://github.com/kora-desktop/iced.git", rev = "" }
-iced_graphics = { git = "https://github.com/kora-desktop/iced.git", rev = "" }
-iced_debug = { git = "https://github.com/kora-desktop/iced.git", rev = "" }
-iced_devtools = { git = "https://github.com/kora-desktop/iced.git", rev = "" }
-iced_widget = { git = "https://github.com/kora-desktop/iced.git", rev = "" }
+iced = { git = "https://github.com/kora-desktop/iced.git", rev = "2a4ad49b" }
+iced_runtime = { git = "https://github.com/kora-desktop/iced.git", rev = "2a4ad49b" }
+iced_core = { git = "https://github.com/kora-desktop/iced.git", rev = "2a4ad49b" }
+iced_program = { git = "https://github.com/kora-desktop/iced.git", rev = "2a4ad49b" }
+iced_renderer = { git = "https://github.com/kora-desktop/iced.git", rev = "2a4ad49b" }
+iced_futures = { git = "https://github.com/kora-desktop/iced.git", rev = "2a4ad49b" }
+iced_graphics = { git = "https://github.com/kora-desktop/iced.git", rev = "2a4ad49b" }
+iced_debug = { git = "https://github.com/kora-desktop/iced.git", rev = "2a4ad49b" }
+iced_devtools = { git = "https://github.com/kora-desktop/iced.git", rev = "2a4ad49b" }
+iced_widget = { git = "https://github.com/kora-desktop/iced.git", rev = "2a4ad49b" }
 window_clipboard = "0.5.0"
 
 bitflags = "2.9.0"
