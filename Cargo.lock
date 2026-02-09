@@ -1694,7 +1694,7 @@ checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
 [[package]]
 name = "iced"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git?rev=251f702f#251f702f9316af0510bddf2727c44270bf8ba998"
+source = "git+https://github.com/kora-desktop/iced.git?rev=14670940#1467094061e991633891e8616cce7a68747c7252"
 dependencies = [
  "iced_core",
  "iced_debug",
@@ -1711,7 +1711,7 @@ dependencies = [
 [[package]]
 name = "iced_beacon"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git?rev=251f702f#251f702f9316af0510bddf2727c44270bf8ba998"
+source = "git+https://github.com/kora-desktop/iced.git?rev=14670940#1467094061e991633891e8616cce7a68747c7252"
 dependencies = [
  "bincode",
  "futures",
@@ -1726,7 +1726,7 @@ dependencies = [
 [[package]]
 name = "iced_core"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git?rev=251f702f#251f702f9316af0510bddf2727c44270bf8ba998"
+source = "git+https://github.com/kora-desktop/iced.git?rev=14670940#1467094061e991633891e8616cce7a68747c7252"
 dependencies = [
  "bitflags 2.10.0",
  "bytes",
@@ -1744,7 +1744,7 @@ dependencies = [
 [[package]]
 name = "iced_debug"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git?rev=251f702f#251f702f9316af0510bddf2727c44270bf8ba998"
+source = "git+https://github.com/kora-desktop/iced.git?rev=14670940#1467094061e991633891e8616cce7a68747c7252"
 dependencies = [
  "iced_beacon",
  "iced_core",
@@ -1755,7 +1755,7 @@ dependencies = [
 [[package]]
 name = "iced_devtools"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git?rev=251f702f#251f702f9316af0510bddf2727c44270bf8ba998"
+source = "git+https://github.com/kora-desktop/iced.git?rev=14670940#1467094061e991633891e8616cce7a68747c7252"
 dependencies = [
  "iced_debug",
  "iced_program",
@@ -1777,7 +1777,7 @@ dependencies = [
 [[package]]
 name = "iced_futures"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git?rev=251f702f#251f702f9316af0510bddf2727c44270bf8ba998"
+source = "git+https://github.com/kora-desktop/iced.git?rev=14670940#1467094061e991633891e8616cce7a68747c7252"
 dependencies = [
  "futures",
  "iced_core",
@@ -1791,7 +1791,7 @@ dependencies = [
 [[package]]
 name = "iced_graphics"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git?rev=251f702f#251f702f9316af0510bddf2727c44270bf8ba998"
+source = "git+https://github.com/kora-desktop/iced.git?rev=14670940#1467094061e991633891e8616cce7a68747c7252"
 dependencies = [
  "bitflags 2.10.0",
  "bytemuck",
@@ -1849,7 +1849,7 @@ dependencies = [
 [[package]]
 name = "iced_program"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git?rev=251f702f#251f702f9316af0510bddf2727c44270bf8ba998"
+source = "git+https://github.com/kora-desktop/iced.git?rev=14670940#1467094061e991633891e8616cce7a68747c7252"
 dependencies = [
  "iced_graphics",
  "iced_runtime",
@@ -1858,7 +1858,7 @@ dependencies = [
 [[package]]
 name = "iced_renderer"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git?rev=251f702f#251f702f9316af0510bddf2727c44270bf8ba998"
+source = "git+https://github.com/kora-desktop/iced.git?rev=14670940#1467094061e991633891e8616cce7a68747c7252"
 dependencies = [
  "iced_graphics",
  "iced_tiny_skia",
@@ -1870,7 +1870,7 @@ dependencies = [
 [[package]]
 name = "iced_runtime"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git?rev=251f702f#251f702f9316af0510bddf2727c44270bf8ba998"
+source = "git+https://github.com/kora-desktop/iced.git?rev=14670940#1467094061e991633891e8616cce7a68747c7252"
 dependencies = [
  "bytes",
  "iced_core",
@@ -1916,7 +1916,7 @@ dependencies = [
 [[package]]
 name = "iced_tiny_skia"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git?rev=251f702f#251f702f9316af0510bddf2727c44270bf8ba998"
+source = "git+https://github.com/kora-desktop/iced.git?rev=14670940#1467094061e991633891e8616cce7a68747c7252"
 dependencies = [
  "bytemuck",
  "cosmic-text",
@@ -1955,7 +1955,7 @@ dependencies = [
 [[package]]
 name = "iced_wgpu"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git?rev=251f702f#251f702f9316af0510bddf2727c44270bf8ba998"
+source = "git+https://github.com/kora-desktop/iced.git?rev=14670940#1467094061e991633891e8616cce7a68747c7252"
 dependencies = [
  "bitflags 2.10.0",
  "bytemuck",
@@ -1976,7 +1976,7 @@ dependencies = [
 [[package]]
 name = "iced_widget"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git?rev=251f702f#251f702f9316af0510bddf2727c44270bf8ba998"
+source = "git+https://github.com/kora-desktop/iced.git?rev=14670940#1467094061e991633891e8616cce7a68747c7252"
 dependencies = [
  "iced_renderer",
  "log",
@@ -1989,7 +1989,7 @@ dependencies = [
 [[package]]
 name = "iced_winit"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git?rev=251f702f#251f702f9316af0510bddf2727c44270bf8ba998"
+source = "git+https://github.com/kora-desktop/iced.git?rev=14670940#1467094061e991633891e8616cce7a68747c7252"
 dependencies = [
  "iced_debug",
  "iced_program",
