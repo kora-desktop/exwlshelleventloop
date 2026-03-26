@@ -72,25 +72,25 @@ rwh_05 = { package = "raw-window-handle", version = "0.5.2", features = [
 rwh_06 = { package = "raw-window-handle", version = "0.6", features = ["std"] }
 
 # Use Playtron iced fork
-iced = { git = "https://github.com/kora-desktop/iced.git", rev = "476c0e6c" }
+iced = { git = "https://github.com/kora-desktop/iced.git", rev = "8b91b277" }
 #iced = { path = "../iced" }
-iced_runtime = { git = "https://github.com/kora-desktop/iced.git", rev = "476c0e6c" }
+iced_runtime = { git = "https://github.com/kora-desktop/iced.git", rev = "8b91b277" }
 #iced_runtime = { path = "../iced/runtime" }
-iced_core = { git = "https://github.com/kora-desktop/iced.git", rev = "476c0e6c" }
+iced_core = { git = "https://github.com/kora-desktop/iced.git", rev = "8b91b277" }
 #iced_core = { path = "../iced/core" }
-iced_program = { git = "https://github.com/kora-desktop/iced.git", rev = "476c0e6c" }
+iced_program = { git = "https://github.com/kora-desktop/iced.git", rev = "8b91b277" }
 #iced_program = { path = "../iced/program" }
-iced_renderer = { git = "https://github.com/kora-desktop/iced.git", rev = "476c0e6c" }
+iced_renderer = { git = "https://github.com/kora-desktop/iced.git", rev = "8b91b277" }
 #iced_renderer = { path = "../iced/renderer" }
-iced_futures = { git = "https://github.com/kora-desktop/iced.git", rev = "476c0e6c" }
+iced_futures = { git = "https://github.com/kora-desktop/iced.git", rev = "8b91b277" }
 #iced_futures = { path = "../iced/futures" }
-iced_graphics = { git = "https://github.com/kora-desktop/iced.git", rev = "476c0e6c" }
+iced_graphics = { git = "https://github.com/kora-desktop/iced.git", rev = "8b91b277" }
 #iced_graphics = { path = "../iced/graphics" }
-iced_debug = { git = "https://github.com/kora-desktop/iced.git", rev = "476c0e6c" }
+iced_debug = { git = "https://github.com/kora-desktop/iced.git", rev = "8b91b277" }
 #iced_debug = { path = "../iced/debug" }
-iced_devtools = { git = "https://github.com/kora-desktop/iced.git", rev = "476c0e6c" }
+iced_devtools = { git = "https://github.com/kora-desktop/iced.git", rev = "8b91b277" }
 #iced_devtools = { path = "../iced/devtools" }
-iced_widget = { git = "https://github.com/kora-desktop/iced.git", rev = "476c0e6c" }
+iced_widget = { git = "https://github.com/kora-desktop/iced.git", rev = "8b91b277" }
 #iced_widget = { path = "../iced/widget" }
 window_clipboard = "0.5.0"
 
