@@ -843,9 +843,10 @@ dependencies = [
 [[package]]
 name = "cosmic-text"
 version = "0.18.0"
-source = "git+https://github.com/kora-desktop/cosmic-text.git?rev=b559a844e372dfe73786750401e619770c4c5607#b559a844e372dfe73786750401e619770c4c5607"
+source = "git+https://github.com/kora-desktop/cosmic-text.git?rev=7844e2c7a4370e41206d85b3778ff9bad5d8a652#7844e2c7a4370e41206d85b3778ff9bad5d8a652"
 dependencies = [
  "bitflags 2.13.1",
+ "font-types 0.11.3",
  "fontdb",
  "harfrust",
  "linebender_resource_handle",
@@ -948,7 +949,7 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 [[package]]
 name = "cryoglyph"
 version = "0.1.0"
-source = "git+https://github.com/kora-desktop/cryoglyph.git?rev=ec54dcc#4e1cc9fd543a062103fdee29b7899969d1bb6474"
+source = "git+https://github.com/kora-desktop/cryoglyph.git?rev=16d6c78b9416851e234434a21234032563621546#16d6c78b9416851e234434a21234032563621546"
 dependencies = [
  "cosmic-text",
  "etagere",
@@ -1056,7 +1057,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 [[package]]
 name = "dpi"
 version = "0.1.1"
-source = "git+https://github.com/kora-desktop/winit.git?branch=feat%2Frebase-v0.30.12#a07222283749e793c8191fe1e5cc49332ab8bf29"
+source = "git+https://github.com/kora-desktop/winit.git?branch=feat%2Frebase-v0.30.12#44e94d07d22ca59e2c3a6cd05e8edf9defd6bcd3"
 
 [[package]]
 name = "dtor"
@@ -1735,7 +1736,7 @@ checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
 [[package]]
 name = "iced"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#185677b7484cc41b4234b7bd6df163cb7e0a8c4c"
+source = "git+https://github.com/kora-desktop/iced.git#eafc1dd8be5daacefcad57e04c4207cad91b7a49"
 dependencies = [
  "iced_core",
  "iced_debug",
@@ -1750,9 +1751,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "iced_automation"
+version = "0.15.0-dev"
+source = "git+https://github.com/kora-desktop/iced.git#eafc1dd8be5daacefcad57e04c4207cad91b7a49"
+dependencies = [
+ "iced_core",
+ "log",
+ "rustix 0.38.44",
+ "serde_json",
+]
+
+[[package]]
 name = "iced_beacon"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#185677b7484cc41b4234b7bd6df163cb7e0a8c4c"
+source = "git+https://github.com/kora-desktop/iced.git#eafc1dd8be5daacefcad57e04c4207cad91b7a49"
 dependencies = [
  "bincode",
  "futures",
@@ -1767,7 +1779,7 @@ dependencies = [
 [[package]]
 name = "iced_core"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#185677b7484cc41b4234b7bd6df163cb7e0a8c4c"
+source = "git+https://github.com/kora-desktop/iced.git#eafc1dd8be5daacefcad57e04c4207cad91b7a49"
 dependencies = [
  "bitflags 2.13.1",
  "bytes",
@@ -1785,7 +1797,7 @@ dependencies = [
 [[package]]
 name = "iced_debug"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#185677b7484cc41b4234b7bd6df163cb7e0a8c4c"
+source = "git+https://github.com/kora-desktop/iced.git#eafc1dd8be5daacefcad57e04c4207cad91b7a49"
 dependencies = [
  "iced_beacon",
  "iced_core",
@@ -1796,7 +1808,7 @@ dependencies = [
 [[package]]
 name = "iced_devtools"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#185677b7484cc41b4234b7bd6df163cb7e0a8c4c"
+source = "git+https://github.com/kora-desktop/iced.git#eafc1dd8be5daacefcad57e04c4207cad91b7a49"
 dependencies = [
  "iced_debug",
  "iced_program",
@@ -1818,7 +1830,7 @@ dependencies = [
 [[package]]
 name = "iced_futures"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#185677b7484cc41b4234b7bd6df163cb7e0a8c4c"
+source = "git+https://github.com/kora-desktop/iced.git#eafc1dd8be5daacefcad57e04c4207cad91b7a49"
 dependencies = [
  "futures",
  "iced_core",
@@ -1832,7 +1844,7 @@ dependencies = [
 [[package]]
 name = "iced_graphics"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#185677b7484cc41b4234b7bd6df163cb7e0a8c4c"
+source = "git+https://github.com/kora-desktop/iced.git#eafc1dd8be5daacefcad57e04c4207cad91b7a49"
 dependencies = [
  "bitflags 2.13.1",
  "bytemuck",
@@ -1858,6 +1870,7 @@ dependencies = [
  "enumflags2",
  "futures",
  "iced",
+ "iced_automation",
  "iced_core",
  "iced_debug",
  "iced_devtools",
@@ -1893,7 +1906,7 @@ dependencies = [
 [[package]]
 name = "iced_program"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#185677b7484cc41b4234b7bd6df163cb7e0a8c4c"
+source = "git+https://github.com/kora-desktop/iced.git#eafc1dd8be5daacefcad57e04c4207cad91b7a49"
 dependencies = [
  "iced_graphics",
  "iced_runtime",
@@ -1902,7 +1915,7 @@ dependencies = [
 [[package]]
 name = "iced_renderer"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#185677b7484cc41b4234b7bd6df163cb7e0a8c4c"
+source = "git+https://github.com/kora-desktop/iced.git#eafc1dd8be5daacefcad57e04c4207cad91b7a49"
 dependencies = [
  "iced_graphics",
  "iced_tiny_skia",
@@ -1914,7 +1927,7 @@ dependencies = [
 [[package]]
 name = "iced_runtime"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#185677b7484cc41b4234b7bd6df163cb7e0a8c4c"
+source = "git+https://github.com/kora-desktop/iced.git#eafc1dd8be5daacefcad57e04c4207cad91b7a49"
 dependencies = [
  "bytes",
  "iced_core",
@@ -1961,7 +1974,7 @@ dependencies = [
 [[package]]
 name = "iced_tiny_skia"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#185677b7484cc41b4234b7bd6df163cb7e0a8c4c"
+source = "git+https://github.com/kora-desktop/iced.git#eafc1dd8be5daacefcad57e04c4207cad91b7a49"
 dependencies = [
  "bytemuck",
  "cosmic-text",
@@ -2000,8 +2013,9 @@ dependencies = [
 [[package]]
 name = "iced_wgpu"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#185677b7484cc41b4234b7bd6df163cb7e0a8c4c"
+source = "git+https://github.com/kora-desktop/iced.git#eafc1dd8be5daacefcad57e04c4207cad91b7a49"
 dependencies = [
+ "as-raw-xcb-connection",
  "bitflags 2.13.1",
  "bytemuck",
  "cryoglyph",
@@ -2012,16 +2026,25 @@ dependencies = [
  "iced_graphics",
  "log",
  "lyon",
+ "raw-window-handle",
  "resvg",
  "rustc-hash 2.1.3",
+ "rustix 0.38.44",
+ "smithay-client-toolkit 0.19.2",
  "thiserror 2.0.20",
+ "tiny-xlib",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-sys",
  "wgpu",
+ "x11rb",
 ]
 
 [[package]]
 name = "iced_widget"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#185677b7484cc41b4234b7bd6df163cb7e0a8c4c"
+source = "git+https://github.com/kora-desktop/iced.git#eafc1dd8be5daacefcad57e04c4207cad91b7a49"
 dependencies = [
  "iced_renderer",
  "log",
@@ -2034,7 +2057,7 @@ dependencies = [
 [[package]]
 name = "iced_winit"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#185677b7484cc41b4234b7bd6df163cb7e0a8c4c"
+source = "git+https://github.com/kora-desktop/iced.git#eafc1dd8be5daacefcad57e04c4207cad91b7a49"
 dependencies = [
  "arboard",
  "iced_debug",
@@ -2140,6 +2163,12 @@ checksum = "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285"
 dependencies = [
  "either",
 ]
+
+[[package]]
+name = "itoa"
+version = "1.0.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "jni"
@@ -4180,6 +4209,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_json"
+version = "1.0.151"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+dependencies = [
+ "itoa",
+ "memchr",
+ "serde",
+ "serde_core",
+ "zmij",
+]
+
+[[package]]
 name = "serde_repr"
 version = "0.1.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5712,7 +5754,7 @@ checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
 [[package]]
 name = "winit"
 version = "0.30.12"
-source = "git+https://github.com/kora-desktop/winit.git?branch=feat%2Frebase-v0.30.12#a07222283749e793c8191fe1e5cc49332ab8bf29"
+source = "git+https://github.com/kora-desktop/winit.git?branch=feat%2Frebase-v0.30.12#44e94d07d22ca59e2c3a6cd05e8edf9defd6bcd3"
 dependencies = [
  "ahash",
  "android-activity",
@@ -5998,6 +6040,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "zmij"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zune-core"
