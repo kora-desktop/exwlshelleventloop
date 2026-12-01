@@ -3,17 +3,81 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use iced_accessibility::accesskit::{Action as AtAction, NodeId};
+use iced_accessibility::accesskit::{
+    Action as AtAction, Live, Node, NodeId, Rect, Role, TreeUpdate,
+};
 use iced_accessibility::{Adapter, TreeBuilder, Waker};
 use iced_core::keyboard::key::Named;
 use iced_core::widget::operation::focusable;
-use iced_core::window::{Event as IcedWindowEvent, Id as IcedId};
+use iced_core::window::Id as IcedId;
 use iced_core::{Event as IcedEvent, Point, Rectangle, widget};
 use iced_runtime::Action;
 
 use crate::proxy::IcedProxy;
 
 type NodeMap = HashMap<NodeId, (Option<widget::Id>, Rectangle)>;
+
+/// Announcement nodes count up from here, clear of the low ids widgets
+/// rarely hash to.
+const FIRST_SPOKEN: u64 = 1 << 63;
+
+/// The last announcement, kept as live-region nodes in one surface's tree
+/// until the next announcement replaces it.
+///
+/// Screen readers read a live region when its node appears and look it up
+/// again afterwards, so it must outlive the tree update that added it. A
+/// fresh node id per announcement makes repeating the same words heard again.
+#[derive(Default)]
+pub(crate) struct Spoken {
+    surface: Option<IcedId>,
+    nodes: Vec<(NodeId, String)>,
+    next: u64,
+}
+
+impl Spoken {
+    /// Replaces what was said with `texts`, said on `surface` alone.
+    pub(crate) fn say(&mut self, surface: IcedId, texts: Vec<String>) {
+        self.surface = Some(surface);
+        self.nodes = texts
+            .into_iter()
+            .map(|text| {
+                let id = NodeId(FIRST_SPOKEN | self.next);
+                self.next = (self.next + 1) % FIRST_SPOKEN;
+                (id, text)
+            })
+            .collect();
+    }
+
+    /// Adds the kept announcement to `surface`'s tree, when it was said there.
+    pub(crate) fn attach(&self, surface: IcedId, update: &mut TreeUpdate) {
+        if self.surface != Some(surface) {
+            return;
+        }
+        let Some(root) = update.tree.as_ref().map(|tree| tree.root) else {
+            return;
+        };
+
+        for (id, text) in &self.nodes {
+            if update.nodes.iter().any(|(node_id, _)| node_id == id) {
+                continue;
+            }
+            let mut node = Node::new(Role::Label);
+            // A label reads its words from its value.
+            node.set_value(text.clone());
+            node.set_live(Live::Assertive);
+            node.set_bounds(Rect::default());
+            update.nodes.push((*id, node));
+
+            if let Some((_, root)) = update
+                .nodes
+                .iter_mut()
+                .find(|(node_id, _)| *node_id == root)
+            {
+                root.push_child(*id);
+            }
+        }
+    }
+}
 
 /// What a surface must do for one action assistive technology asked for.
 pub(crate) enum Replay {
@@ -30,6 +94,9 @@ pub(crate) struct A11y {
     wake: Waker,
     adapters: HashMap<IcedId, Adapter>,
     node_maps: HashMap<IcedId, NodeMap>,
+    /// The surface that holds the keyboard, the one window that is focused.
+    keyboard: Option<IcedId>,
+    spoken: Spoken,
     dirty: bool,
 }
 
@@ -46,6 +113,8 @@ impl A11y {
             }),
             adapters: HashMap::new(),
             node_maps: HashMap::new(),
+            keyboard: None,
+            spoken: Spoken::default(),
             dirty: true,
         }
     }
@@ -55,14 +124,16 @@ impl A11y {
         self.dirty = true;
     }
 
-    /// Keeps one adapter per open surface and tells each whether its
-    /// surface has keyboard focus, from the events about to be handled.
+    /// Keeps one adapter per open surface and tells each whether it is the
+    /// focused window: only the surface that holds the keyboard is, so screen
+    /// readers follow focus on that one, as they do across a desktop's windows.
     pub(crate) fn sync<'a>(
         &mut self,
         surfaces: impl Iterator<Item = (IcedId, &'a str)>,
-        events: &[(IcedId, IcedEvent)],
+        keyboard: Option<IcedId>,
     ) {
         let mut open = Vec::new();
+        let mut created = false;
 
         for (id, title) in surfaces {
             open.push(id);
@@ -72,26 +143,27 @@ impl A11y {
                 title
             };
             let wake = Arc::clone(&self.wake);
-            let _ = self
-                .adapters
-                .entry(id)
-                .or_insert_with(|| Adapter::new(id, title, wake));
+            let _ = self.adapters.entry(id).or_insert_with(|| {
+                created = true;
+                Adapter::new(id, title, wake)
+            });
         }
 
         self.adapters.retain(|id, _| open.contains(id));
         self.node_maps.retain(|id, _| open.contains(id));
 
-        for (id, event) in events {
-            let focused = match event {
-                IcedEvent::Window(IcedWindowEvent::Focused) => true,
-                IcedEvent::Window(IcedWindowEvent::Unfocused) => false,
-                _ => continue,
-            };
-
-            if let Some(adapter) = self.adapters.get_mut(id) {
-                adapter.set_focused(focused);
+        if created || keyboard != self.keyboard {
+            self.keyboard = keyboard;
+            for (id, adapter) in &mut self.adapters {
+                adapter.set_focused(Some(*id) == keyboard);
             }
         }
+    }
+
+    /// Says `texts` on `surface` alone, replacing what was said before.
+    pub(crate) fn announce(&mut self, surface: IcedId, texts: Vec<String>) {
+        self.spoken.say(surface, texts);
+        self.dirty = true;
     }
 
     /// Turns the actions assistive technology asked for into what each
@@ -170,7 +242,6 @@ impl A11y {
         &mut self,
         id: IcedId,
         title: &str,
-        announcements: &[String],
         operate: impl FnOnce(&mut TreeBuilder),
     ) {
         let Some(adapter) = self.adapters.get_mut(&id) else {
@@ -182,9 +253,10 @@ impl A11y {
             title
         };
 
-        let mut builder = TreeBuilder::new(title).with_announcements(announcements);
+        let mut builder = TreeBuilder::new(title);
         operate(&mut builder);
-        let tree = builder.build();
+        let mut tree = builder.build();
+        self.spoken.attach(id, &mut tree.update);
 
         let _ = self.node_maps.insert(id, tree.node_map);
         adapter.update_if_active(|| tree.update);
@@ -193,5 +265,80 @@ impl A11y {
     /// Marks the trees fresh, after every surface had its chance.
     pub(crate) fn published(&mut self) {
         self.dirty = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree() -> TreeUpdate {
+        TreeBuilder::new("Surface").build().update
+    }
+
+    fn spoken(update: &TreeUpdate) -> Vec<(NodeId, String)> {
+        let root = update.tree.as_ref().unwrap().root;
+        let children = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == root)
+            .map(|(_, node)| node.children().to_vec())
+            .unwrap();
+        update
+            .nodes
+            .iter()
+            .filter(|(id, node)| node.live() == Some(Live::Assertive) && children.contains(id))
+            .map(|(id, node)| (*id, node.value().unwrap().to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn an_announcement_goes_to_one_surface() {
+        let (focused, other) = (IcedId::unique(), IcedId::unique());
+        let mut said = Spoken::default();
+        said.say(focused, vec!["Close".to_owned()]);
+
+        let (mut here, mut there) = (tree(), tree());
+        said.attach(focused, &mut here);
+        said.attach(other, &mut there);
+
+        assert_eq!(spoken(&here).len(), 1);
+        assert_eq!(spoken(&here)[0].1, "Close");
+        assert!(spoken(&there).is_empty());
+    }
+
+    #[test]
+    fn an_announcement_stays_until_the_next_replaces_it() {
+        let surface = IcedId::unique();
+        let mut said = Spoken::default();
+        said.say(surface, vec!["Close".to_owned()]);
+
+        let mut first = tree();
+        said.attach(surface, &mut first);
+        let mut rebuilt = tree();
+        said.attach(surface, &mut rebuilt);
+        assert_eq!(spoken(&first), spoken(&rebuilt));
+
+        said.say(surface, vec!["Capture entire screen".to_owned()]);
+        let mut next = tree();
+        said.attach(surface, &mut next);
+        assert_eq!(spoken(&next).len(), 1);
+        assert_eq!(spoken(&next)[0].1, "Capture entire screen");
+        assert_ne!(spoken(&next)[0].0, spoken(&first)[0].0);
+    }
+
+    #[test]
+    fn the_same_words_again_get_a_new_node() {
+        let surface = IcedId::unique();
+        let mut said = Spoken::default();
+        said.say(surface, vec!["Options".to_owned()]);
+        let mut first = tree();
+        said.attach(surface, &mut first);
+
+        said.say(surface, vec!["Options".to_owned()]);
+        let mut again = tree();
+        said.attach(surface, &mut again);
+
+        assert_ne!(spoken(&first)[0].0, spoken(&again)[0].0);
     }
 }
