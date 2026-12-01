@@ -52,6 +52,12 @@ pub fn to_layer_message(attr: TokenStream2, input: TokenStream2) -> manyhow::Res
                 /// Ask the compositor for keyboard focus on this surface. One-shot
                 /// and advisory; a layer surface otherwise only gets focus on a click.
                 RequestFocus{id: iced_layershell::reexport::IcedId},
+                /// Arm click-outside dismiss on this surface: the compositor then delivers
+                /// one `iced::Event::Dismiss` when the user clicks or taps outside it,
+                /// the bare desktop included.
+                ArmDismiss{id: iced_layershell::reexport::IcedId},
+                /// Disarm click-outside dismiss on this surface.
+                DisarmDismiss{id: iced_layershell::reexport::IcedId},
                 /// Position the surface vertically within its output's usable area:
                 /// top edge at `usable_top + round(fraction * usable_height) + offset`,
                 /// clamped to at least `min_margin` below the usable top. Maintained
@@ -156,6 +162,8 @@ pub fn to_layer_message(attr: TokenStream2, input: TokenStream2) -> manyhow::Res
                             Self::CornerRadiusChange { id, radii } => Ok(LayershellCustomActionWithId::new(Some(id), LayershellCustomAction::CornerRadiusChange(radii))),
                             Self::TransitionChange { id, transition } => Ok(LayershellCustomActionWithId::new(Some(id), LayershellCustomAction::TransitionChange(transition))),
                             Self::RequestFocus { id } => Ok(LayershellCustomActionWithId::new(Some(id), LayershellCustomAction::RequestFocus)),
+                            Self::ArmDismiss { id } => Ok(LayershellCustomActionWithId::new(Some(id), LayershellCustomAction::ArmDismiss)),
+                            Self::DisarmDismiss { id } => Ok(LayershellCustomActionWithId::new(Some(id), LayershellCustomAction::DisarmDismiss)),
                             Self::SetVerticalPlacement { id, fraction, offset, min_margin } => Ok(LayershellCustomActionWithId::new(Some(id), LayershellCustomAction::SetVerticalPlacement { fraction, offset, min_margin })),
                             Self::UnsetVerticalPlacement { id } => Ok(LayershellCustomActionWithId::new(Some(id), LayershellCustomAction::UnsetVerticalPlacement)),
                             Self::SetMaxHeight { id, fraction, min_height } => Ok(LayershellCustomActionWithId::new(Some(id), LayershellCustomAction::SetMaxHeight { fraction, min_height })),
