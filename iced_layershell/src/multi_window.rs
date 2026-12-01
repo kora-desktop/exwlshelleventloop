@@ -1562,10 +1562,22 @@ where
             .iter_mut()
             .map(|(id, window)| (id, window.state.title().to_owned()))
             .collect();
+        let alias = |lid| self.window_manager.get_alias(lid).map(|(id, _)| id);
+        let keyboard = ev.keyboard_surface_id().and_then(alias);
+        // Without the keyboard anywhere, say it where the last input went.
+        let speaker = keyboard
+            .or_else(|| ev.current_surface_id().and_then(alias))
+            .or_else(|| titles.first().map(|(id, _)| *id));
         self.a11y.sync(
             titles.iter().map(|(id, title)| (*id, title.as_str())),
-            &self.iced_events,
+            keyboard,
         );
+        if !self.announcements.is_empty()
+            && let Some(speaker) = speaker
+        {
+            self.a11y
+                .announce(speaker, std::mem::take(&mut self.announcements));
+        }
 
         for replay in self.a11y.drain() {
             match replay {
@@ -1594,7 +1606,6 @@ where
             }
         }
 
-        let mut published = false;
         for (id, title) in &titles {
             if !self.a11y.wants_tree(*id) {
                 continue;
@@ -1610,16 +1621,11 @@ where
                 continue;
             };
             let renderer = &window.renderer;
-            self.a11y
-                .publish(*id, title, &self.announcements, |builder| {
-                    ui.operate(renderer, builder);
-                });
-            published = true;
+            self.a11y.publish(*id, title, |builder| {
+                ui.operate(renderer, builder);
+            });
         }
 
-        if published {
-            self.announcements.clear();
-        }
         self.a11y.published();
     }
 
