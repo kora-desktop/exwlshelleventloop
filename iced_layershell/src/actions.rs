@@ -34,6 +34,8 @@ use std::sync::Arc;
 #[derive(Debug, PartialEq, Eq, Clone, Default)]
 pub struct IcedXdgWindowSettings {
     pub maximized: bool,
+    /// Open fullscreen on the output the compositor picks; see `NewXdgWindowSettings`.
+    pub fullscreen: bool,
     pub size: Option<(u32, u32)>,
     /// xdg-shell app_id — used by compositors for the SSD titlebar icon, taskbar
     /// grouping, and `.desktop` matching. `None` leaves it unset.
@@ -46,6 +48,7 @@ impl From<IcedXdgWindowSettings> for NewXdgWindowSettings {
     fn from(val: IcedXdgWindowSettings) -> Self {
         NewXdgWindowSettings {
             maximized: val.maximized,
+            fullscreen: val.fullscreen,
             title: None,
             size: val.size,
             app_id: val.app_id,
@@ -301,6 +304,7 @@ pub enum LayershellCustomAction {
     ShowWindow,
     /// Make a base window fullscreen, or no longer. Send it once the window
     /// exists (after its first resize): a window being created ignores it.
+    /// To open one fullscreen, set `IcedXdgWindowSettings::fullscreen`.
     SetFullscreen(bool),
     /// Put this layer surface in a Kora workspace: the compositor shows,
     /// hit-tests and captures it only while that workspace is on screen
