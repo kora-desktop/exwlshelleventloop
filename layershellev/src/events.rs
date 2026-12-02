@@ -299,6 +299,9 @@ pub struct RepositionPopUpSettings {
 pub struct NewXdgWindowSettings {
     /// Start maximized
     pub maximized: bool,
+    /// Start fullscreen: asked for before the window's first commit, so it
+    /// maps fullscreen rather than going fullscreen after it is shown.
+    pub fullscreen: bool,
     /// the size of the popup
     pub title: Option<String>,
     pub size: Option<(u32, u32)>,
