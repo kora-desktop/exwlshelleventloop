@@ -8468,9 +8468,13 @@ impl<T: 'static> WindowState<T> {
                                 // recovery so the compositor can move them on show.
                                 let bound_output = (!recreate_lost_active).then_some(output_display);
                                 let wl_surface = wmcompositer.create_surface(&qh, ()); // and create a surface. if two or more,
-                                let layer_shell = globals
+                                let Ok(layer_shell) = globals
                                     .bind::<ZwlrLayerShellV1, _, _>(&qh, 3..=5, ())
-                                    .unwrap();
+                                else {
+                                    // A compositor may offer no layer shell to some clients.
+                                    log::warn!("No zwlr_layer_shell_v1 for a new layer surface; skipping it");
+                                    continue;
+                                };
                                 let layer = layer_shell.get_layer_surface(
                                     &wl_surface,
                                     bound_output,
@@ -8660,9 +8664,13 @@ impl<T: 'static> WindowState<T> {
 
 
                                     let wl_surface = wmcompositer.create_surface(&qh, ()); // and create a surface. if two or more,
-                                    let layer_shell = globals
+                                    let Ok(layer_shell) = globals
                                         .bind::<ZwlrLayerShellV1, _, _>(&qh, 3..=5, ())
-                                        .unwrap();
+                                    else {
+                                        // A compositor may offer no layer shell to some clients.
+                                        log::warn!("No zwlr_layer_shell_v1 for a new layer surface; skipping it");
+                                        continue;
+                                    };
                                     let layer = layer_shell.get_layer_surface(
                                         &wl_surface,
                                         output.as_ref(),
