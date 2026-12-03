@@ -85,6 +85,17 @@ pub enum ScreencopyAction {
     /// stops attending to them.
     #[cfg(feature = "workspaces")]
     UnwatchWorkspaces,
+    /// The size window previews are asked for from now on, drawn to fit by
+    /// the compositor as desktop previews are. Zero clears.
+    #[cfg(feature = "workspaces")]
+    SetToplevelPreviewSize { width: u32, height: u32 },
+    /// Keep a window's preview live: each frame asks for the next as it
+    /// lands, and the compositor answers once the window changed.
+    #[cfg(feature = "workspaces")]
+    WatchToplevel(u32),
+    /// Let every live window preview go, sessions included.
+    #[cfg(feature = "workspaces")]
+    UnwatchToplevels,
 }
 
 /// Unchanged answers in a row before a live desktop is let go: a compositor
@@ -196,9 +207,18 @@ pub(crate) struct ScreencopyState {
     /// Desktops kept live: each frame asks for the next as it lands.
     #[cfg(feature = "workspaces")]
     pub live_workspaces: HashSet<u32>,
-    /// Unchanged answers in a row per live desktop.
+    /// Unchanged answers in a row per live desktop or window.
     #[cfg(feature = "workspaces")]
     unchanged_answers: HashMap<u32, u8>,
+    /// The size window previews are asked for; sessions made after get it.
+    #[cfg(feature = "workspaces")]
+    pub toplevel_preview_size: Option<(u32, u32)>,
+    /// Every window session, with the preview size it was made for.
+    #[cfg(feature = "workspaces")]
+    pub toplevel_sizes: HashMap<u32, Option<(u32, u32)>>,
+    /// Windows kept live: each frame asks for the next as it lands.
+    #[cfg(feature = "workspaces")]
+    pub live_toplevels: HashSet<u32>,
 }
 
 impl ScreencopyState {
@@ -224,6 +244,12 @@ impl ScreencopyState {
             live_workspaces: HashSet::new(),
             #[cfg(feature = "workspaces")]
             unchanged_answers: HashMap::new(),
+            #[cfg(feature = "workspaces")]
+            toplevel_preview_size: None,
+            #[cfg(feature = "workspaces")]
+            toplevel_sizes: HashMap::new(),
+            #[cfg(feature = "workspaces")]
+            live_toplevels: HashSet::new(),
         }
     }
 
@@ -260,6 +286,34 @@ impl ScreencopyState {
             self.workspace_sizes.remove(&toplevel_id);
             self.live_workspaces.remove(&toplevel_id);
             self.unchanged_answers.remove(&toplevel_id);
+            self.toplevel_sizes.remove(&toplevel_id);
+            self.live_toplevels.remove(&toplevel_id);
+        }
+    }
+
+    /// Whether `id`'s preview is kept live.
+    #[cfg(feature = "workspaces")]
+    fn is_live(&self, id: u32) -> bool {
+        self.live_workspaces.contains(&id) || self.live_toplevels.contains(&id)
+    }
+
+    /// The preview size `kind`'s sessions are made for now, and the one
+    /// `id`'s session was made for, if it has one.
+    #[cfg(feature = "workspaces")]
+    fn preview_sizes(
+        &self,
+        id: u32,
+        kind: SourceKind,
+    ) -> (Option<(u32, u32)>, Option<Option<(u32, u32)>>) {
+        match kind {
+            SourceKind::Workspace => (
+                self.workspace_preview_size,
+                self.workspace_sizes.get(&id).copied(),
+            ),
+            SourceKind::Toplevel => (
+                self.toplevel_preview_size,
+                self.toplevel_sizes.get(&id).copied(),
+            ),
         }
     }
 }
@@ -364,6 +418,16 @@ where
     start_capture_of(state, id, SourceKind::Workspace, qh);
 }
 
+/// Let every live window preview go, sessions included.
+#[cfg(feature = "workspaces")]
+pub(crate) fn stop_toplevel_captures(state: &mut impl ScreencopyHandler) {
+    let sc = state.screencopy_state_mut();
+    let ids: Vec<u32> = sc.live_toplevels.drain().collect();
+    for id in ids {
+        sc.forget_toplevel(id);
+    }
+}
+
 /// Let every desktop go: nothing is live, and no session is left for the
 /// compositor to keep a desktop's windows drawing for.
 #[cfg(feature = "workspaces")]
@@ -386,20 +450,23 @@ where
         + Dispatch<WlShmPool, ShmPoolData>
         + 'static,
 {
-    // A desktop session made for another preview size is made afresh.
+    // A session made for another preview size is made afresh.
     #[cfg(feature = "workspaces")]
-    if matches!(kind, SourceKind::Workspace) {
+    {
         let sc = state.screencopy_state();
-        if sc
-            .workspace_sizes
-            .get(&toplevel_id)
-            .is_some_and(|made_for| *made_for != sc.workspace_preview_size)
-        {
-            let live = sc.live_workspaces.contains(&toplevel_id);
+        let (wanted, made_for) = sc.preview_sizes(toplevel_id, kind);
+        if made_for.is_some_and(|made_for| made_for != wanted) {
+            let live = (
+                sc.live_workspaces.contains(&toplevel_id),
+                sc.live_toplevels.contains(&toplevel_id),
+            );
             let sc = state.screencopy_state_mut();
             sc.forget_toplevel(toplevel_id);
-            if live {
+            if live.0 {
                 sc.live_workspaces.insert(toplevel_id);
+            }
+            if live.1 {
+                sc.live_toplevels.insert(toplevel_id);
             }
         }
     }
@@ -430,13 +497,13 @@ where
     let sc = state.screencopy_state();
     let capture_manager = sc.capture_manager.as_ref().unwrap();
 
-    // A desktop preview is asked for at its own size, before the session
-    // learns its buffer size from the source.
+    // A preview is asked for at its own size, before the session learns its
+    // buffer size from the source.
     #[cfg(feature = "workspaces")]
-    if matches!(kind, SourceKind::Workspace)
-        && let (Some(manager), Some((width, height))) =
-            (sc.size_manager.as_ref(), sc.workspace_preview_size)
-    {
+    if let (Some(manager), (Some((width, height)), _)) = (
+        sc.size_manager.as_ref(),
+        sc.preview_sizes(toplevel_id, kind),
+    ) {
         manager.set_size(&source, width as i32, height as i32);
     }
 
@@ -454,9 +521,15 @@ where
     // Initialize constraints tracking
     let sc = state.screencopy_state_mut();
     #[cfg(feature = "workspaces")]
-    if matches!(kind, SourceKind::Workspace) {
-        sc.workspace_sizes
-            .insert(toplevel_id, sc.workspace_preview_size);
+    match kind {
+        SourceKind::Workspace => {
+            sc.workspace_sizes
+                .insert(toplevel_id, sc.workspace_preview_size);
+        }
+        SourceKind::Toplevel => {
+            sc.toplevel_sizes
+                .insert(toplevel_id, sc.toplevel_preview_size);
+        }
     }
     sc.sessions.insert(toplevel_id, session);
     sc.constraints.insert(
@@ -924,15 +997,16 @@ where
                 }
                 proxy.destroy();
                 #[cfg(feature = "workspaces")]
-                if state.screencopy_state().live_workspaces.contains(&tid) {
+                if state.screencopy_state().is_live(tid) {
                     let sc = state.screencopy_state_mut();
                     let unchanged = sc.unchanged_answers.entry(tid).or_default();
                     *unchanged = if changed { 0 } else { *unchanged + 1 };
                     if *unchanged >= UNCHANGED_ANSWERS_TOLERATED {
                         log::warn!(
-                            "Desktop {tid} answered unchanged {unchanged} times: the compositor does not hold captures, preview left as is"
+                            "Preview {tid} answered unchanged {unchanged} times: the compositor does not hold captures, preview left as is"
                         );
                         sc.live_workspaces.remove(&tid);
+                        sc.live_toplevels.remove(&tid);
                     } else {
                         capture_frame(state, tid, qh);
                     }
