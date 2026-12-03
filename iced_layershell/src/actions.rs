@@ -42,6 +42,8 @@ pub struct IcedXdgWindowSettings {
     pub app_id: Option<String>,
     /// The largest size the window asks for, in logical px; see `NewXdgWindowSettings`.
     pub max_size: Option<(u32, u32)>,
+    /// The activation token the app was started with; see `NewXdgWindowSettings`.
+    pub activation_token: Option<String>,
 }
 
 impl From<IcedXdgWindowSettings> for NewXdgWindowSettings {
@@ -53,6 +55,7 @@ impl From<IcedXdgWindowSettings> for NewXdgWindowSettings {
             size: val.size,
             app_id: val.app_id,
             max_size: val.max_size,
+            activation_token: val.activation_token,
         }
     }
 }
@@ -352,5 +355,21 @@ pub struct LayershellCustomActionWithId(pub Option<IcedId>, pub LayershellCustom
 impl LayershellCustomActionWithId {
     pub fn new(id: Option<IcedId>, action: LayershellCustomAction) -> Self {
         Self(id, action)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Dropped here, the window would open under the pointer instead of where it was asked for.
+    #[test]
+    fn a_window_keeps_the_token_it_was_started_with() {
+        let settings: NewXdgWindowSettings = IcedXdgWindowSettings {
+            activation_token: Some("panel-token".into()),
+            ..Default::default()
+        }
+        .into();
+        assert_eq!(settings.activation_token.as_deref(), Some("panel-token"));
     }
 }
