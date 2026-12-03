@@ -51,6 +51,7 @@ use window_manager::Window;
 
 #[cfg(feature = "a11y")]
 mod a11y;
+mod early_output_info;
 mod event_queue;
 mod state;
 mod window_manager;
@@ -405,6 +406,8 @@ where
     popup_pending_shadow: std::collections::HashSet<IcedId>,
     /// Windows whose first drawn frame was committed.
     first_framed: std::collections::HashSet<IcedId>,
+    /// Output info for surfaces whose window is not registered yet.
+    early_output_info: early_output_info::EarlyOutputInfo,
     /// What the automation door needs to remember between passes.
     #[cfg(all(feature = "automation", target_os = "linux"))]
     door: DoorState,
@@ -499,6 +502,7 @@ where
             cancelled_popups: std::collections::HashSet::new(),
             popup_pending_shadow: std::collections::HashSet::new(),
             first_framed: std::collections::HashSet::new(),
+            early_output_info: early_output_info::EarlyOutputInfo::default(),
             #[cfg(all(feature = "automation", target_os = "linux"))]
             door: DoorState::default(),
         }
@@ -701,6 +705,13 @@ where
 
             // Popup is now in window_manager; remove from pending tracking
             self.pending_popups.remove(&iced_id);
+
+            if let Some(info) = self
+                .early_output_info
+                .opened(layer_shell_window.id(), iced_id)
+            {
+                crate::event::send_output_info_event(info);
+            }
 
             self.user_interfaces.build(
                 iced_id,
@@ -1249,6 +1260,9 @@ where
         // works for auto-created `AllScreens` panels, which carry no unit
         // binding; fall back to the unit binding for windows that were closed
         // before their first refresh.
+        if let Some(lid) = layer_shell_id {
+            self.early_output_info.closed(lid);
+        }
         let Some(iced_id) = layer_shell_id
             .and_then(|lid| self.window_manager.get_alias(lid).map(|(id, _)| id))
             .or_else(|| {
@@ -1336,14 +1350,17 @@ where
         {
             let window =
                 layer_shell_id.and_then(|lid| self.window_manager.get_alias(lid).map(|(id, _)| id));
-            crate::event::send_output_info_event(crate::event::OutputInfoEvent {
+            let info = crate::event::OutputInfoEvent {
                 width: width.max(0) as u32,
                 height: height.max(0) as u32,
                 name: output_name,
                 x: output_x,
                 y: output_y,
                 window,
-            });
+            };
+            if let Some(info) = self.early_output_info.route(layer_shell_id, window, info) {
+                crate::event::send_output_info_event(info);
+            }
             return true;
         }
 
