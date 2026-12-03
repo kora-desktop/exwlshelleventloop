@@ -2005,6 +2005,20 @@ impl<T> WindowState<T> {
             screencopy::ScreencopyAction::UnwatchWorkspaces => {
                 screencopy::stop_workspace_captures(self);
             }
+            #[cfg(feature = "workspaces")]
+            screencopy::ScreencopyAction::SetToplevelPreviewSize { width, height } => {
+                self.screencopy.toplevel_preview_size =
+                    (width > 0 && height > 0).then_some((width, height));
+            }
+            #[cfg(feature = "workspaces")]
+            screencopy::ScreencopyAction::WatchToplevel(id) => {
+                self.screencopy.live_toplevels.insert(id);
+                screencopy::start_capture(self, id, qh);
+            }
+            #[cfg(feature = "workspaces")]
+            screencopy::ScreencopyAction::UnwatchToplevels => {
+                screencopy::stop_toplevel_captures(self);
+            }
         }
     }
 
@@ -7687,6 +7701,14 @@ impl<T: 'static> WindowState<T> {
                     &qh,
                     1..=2,
                     ext_workspace::RealmData,
+                )
+                .ok();
+            // v2 brings get_cosmic_workspace, the way to rename a desktop.
+            self.workspaces.cosmic_manager = globals
+                .bind::<cosmic_protocols::workspace::v2::client::zcosmic_workspace_manager_v2::ZcosmicWorkspaceManagerV2, _, _>(
+                    &qh,
+                    2..=2,
+                    (),
                 )
                 .ok();
             if self.workspaces.manager.is_some() {
