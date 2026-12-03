@@ -9125,7 +9125,7 @@ impl<T: 'static> WindowState<T> {
                                     log::debug!("RepositionPopUp: repositioned popup {:?} with token {}", popup_id, token);
                                 },
                                 ReturnData::NewXdgBase((
-                                NewXdgWindowSettings { maximized, fullscreen, title, size, app_id, max_size },
+                                NewXdgWindowSettings { maximized, fullscreen, title, size, app_id, max_size, activation_token },
                                     id,
                                     info,
                                 )) => {
@@ -9148,6 +9148,9 @@ impl<T: 'static> WindowState<T> {
                                     }
                                     if maximized { toplevel.set_maximized(); }
                                     if fullscreen { toplevel.set_fullscreen(None); }
+                                    if let Some(token) = activation_token {
+                                        window_state.activate_surface_with_token(&wl_surface, token);
+                                    }
                                     let decoration = if let Some(decoration_manager) = &zxdg_decoration_manager {
                                         let decoration = decoration_manager.get_toplevel_decoration(&toplevel, &qh, ());
                                         use zxdg_toplevel_decoration_v1::Mode;

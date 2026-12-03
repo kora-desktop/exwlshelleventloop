@@ -312,6 +312,9 @@ pub struct NewXdgWindowSettings {
     /// Some compositors size a new window from it: cosmic-comp shrinks one larger than
     /// two thirds of the screen unless its maximum allows it.
     pub max_size: Option<(u32, u32)>,
+    /// The xdg-activation token the app was started with (`XDG_ACTIVATION_TOKEN`), handed
+    /// over before the first commit so the compositor opens the window where it was asked for.
+    pub activation_token: Option<String>,
 }
 
 /// input panel settings to create a new input panel surface
