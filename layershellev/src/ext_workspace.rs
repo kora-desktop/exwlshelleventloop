@@ -15,6 +15,10 @@ use wayland_protocols::ext::workspace::v1::client::{
 
 use crate::{DispatchMessageInner, WindowState};
 
+use cosmic_protocols::workspace::v2::client::{
+    zcosmic_workspace_handle_v2::ZcosmicWorkspaceHandleV2,
+    zcosmic_workspace_manager_v2::ZcosmicWorkspaceManagerV2,
+};
 pub use realm::kora_workspace_realm_manager_v1;
 use realm::kora_workspace_realm_manager_v1::KoraWorkspaceRealmManagerV1;
 
@@ -95,6 +99,9 @@ pub enum WorkspaceAction {
     Remove(u32),
     /// Move a desktop into another group, such as the same workspace's group on another output.
     Assign { workspace: u32, group: u32 },
+    /// Give a desktop a name; an empty one gives back its number. Needs
+    /// zcosmic_workspace_manager_v2 v2; dropped without it.
+    Rename { workspace: u32, name: String },
     /// Several actions, committed together so the compositor applies them as one change.
     Batch(Vec<WorkspaceAction>),
 }
@@ -107,11 +114,39 @@ pub struct WorkspaceGroupData;
 pub struct WorkspaceHandleData;
 #[derive(Debug, Clone, Default)]
 pub struct RealmData;
+#[derive(Debug, Clone, Default)]
+pub struct CosmicWorkspaceData;
+
+impl<T: 'static> Dispatch<ZcosmicWorkspaceManagerV2, ()> for WindowState<T> {
+    fn event(
+        _: &mut Self,
+        _: &ZcosmicWorkspaceManagerV2,
+        _: <ZcosmicWorkspaceManagerV2 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl<T: 'static> Dispatch<ZcosmicWorkspaceHandleV2, CosmicWorkspaceData> for WindowState<T> {
+    fn event(
+        _: &mut Self,
+        _: &ZcosmicWorkspaceHandleV2,
+        _: <ZcosmicWorkspaceHandleV2 as Proxy>::Event,
+        _: &CosmicWorkspaceData,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct WorkspacesState {
     pub manager: Option<ExtWorkspaceManagerV1>,
     pub realm_manager: Option<KoraWorkspaceRealmManagerV1>,
+    /// For the requests ext_workspace lacks, such as rename.
+    pub cosmic_manager: Option<ZcosmicWorkspaceManagerV2>,
     groups: HashMap<u32, (ExtWorkspaceGroupHandleV1, WorkspaceGroupInfo)>,
     handles: HashMap<u32, (ExtWorkspaceHandleV1, WorkspaceInfo)>,
     /// The outputs each group is on, by group id.
@@ -168,20 +203,49 @@ impl<T> WindowState<T> {
     }
 
     /// Carry out `action`, committing it in the same round trip.
-    pub fn execute_workspace_action(&mut self, action: WorkspaceAction) -> bool {
+    pub fn execute_workspace_action(&mut self, action: WorkspaceAction) -> bool
+    where
+        T: 'static,
+    {
         let Some(manager) = self.workspaces.manager.as_ref() else {
             log::warn!("Workspace action dropped: ext_workspace_manager_v1 not bound");
             return false;
         };
-        let queued = self.workspaces.queue(action);
+        let mut renames = Vec::new();
+        let mut queued = self.workspaces.queue(action, &mut renames);
+        if !renames.is_empty() {
+            match (
+                self.workspaces.cosmic_manager.as_ref(),
+                self.queue_handle.as_ref(),
+            ) {
+                (Some(cosmic), Some(qh)) => {
+                    for (handle, name) in renames {
+                        // The request is queued with the desktop at once; the
+                        // extension object is only its carrier.
+                        let desktop = cosmic.get_cosmic_workspace(&handle, qh, CosmicWorkspaceData);
+                        desktop.rename(name);
+                        desktop.destroy();
+                    }
+                }
+                _ => {
+                    log::warn!("Rename dropped: zcosmic_workspace_manager_v2 not bound");
+                    queued = false;
+                }
+            }
+        }
         manager.commit();
         queued
     }
 }
 
 impl WorkspacesState {
-    /// Send `action`'s requests, uncommitted. False if anything it names is gone.
-    fn queue(&self, action: WorkspaceAction) -> bool {
+    /// Send `action`'s requests, uncommitted, gathering its renames for the
+    /// caller. False if anything it names is gone.
+    fn queue(
+        &self,
+        action: WorkspaceAction,
+        renames: &mut Vec<(ExtWorkspaceHandleV1, String)>,
+    ) -> bool {
         match action {
             WorkspaceAction::Activate(id) => {
                 let Some(handle) = self.handle(id) else {
@@ -209,11 +273,17 @@ impl WorkspacesState {
                 };
                 handle.assign(group);
             }
+            WorkspaceAction::Rename { workspace, name } => {
+                let Some(handle) = self.handle(workspace) else {
+                    return false;
+                };
+                renames.push((handle.clone(), name));
+            }
             WorkspaceAction::Batch(actions) => {
                 // Every action is sent, even after one that names something gone.
                 let mut all = true;
                 for action in actions {
-                    all &= self.queue(action);
+                    all &= self.queue(action, renames);
                 }
                 return all;
             }
@@ -498,14 +568,23 @@ mod tests {
     #[test]
     fn a_batch_naming_a_desktop_that_is_gone_says_so() {
         let state = WorkspacesState::default();
-        assert!(!state.queue(WorkspaceAction::Batch(vec![
-            WorkspaceAction::Activate(7),
-            WorkspaceAction::Assign {
-                workspace: 7,
-                group: 3,
-            },
-        ])));
-        assert!(state.queue(WorkspaceAction::Batch(Vec::new())));
+        let mut renames = Vec::new();
+        assert!(!state.queue(
+            WorkspaceAction::Batch(vec![
+                WorkspaceAction::Activate(7),
+                WorkspaceAction::Assign {
+                    workspace: 7,
+                    group: 3,
+                },
+                WorkspaceAction::Rename {
+                    workspace: 7,
+                    name: "Music".into(),
+                },
+            ]),
+            &mut renames
+        ));
+        assert!(renames.is_empty());
+        assert!(state.queue(WorkspaceAction::Batch(Vec::new()), &mut renames));
     }
 
     /// A group on `outputs`, holding one desktop; returns the desktop's id.
