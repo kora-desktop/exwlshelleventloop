@@ -1210,6 +1210,9 @@ struct PendingAxisFrame {
 
 pub struct WindowState<T> {
     outputs: Vec<(u32, wl_output::WlOutput)>,
+    /// A layer shell the compositor listed after start, as one does once a grant arrives, with
+    /// its global name. The globals gathered at start never learn of it.
+    late_layer_shell: Option<(u32, ZwlrLayerShellV1)>,
     current_surface: Option<WlSurface>,
     /// The surface that holds the keyboard, from `wl_keyboard` enter and leave only. A
     /// click on a surface that never takes the keyboard must not move where keys go.
@@ -1615,6 +1618,25 @@ fn register_special_action_for_surface<T: 'static>(
         is_default
     );
     Some(receiver)
+}
+
+impl<T: 'static> WindowState<T> {
+    /// A layer shell to make a surface with: one listed at start, else one listed since;
+    /// `None` while the compositor offers this client none.
+    fn layer_shell(
+        &self,
+        globals: &GlobalList,
+        qh: &wayland_client::QueueHandle<Self>,
+    ) -> Option<ZwlrLayerShellV1> {
+        globals
+            .bind::<ZwlrLayerShellV1, _, _>(qh, 3..=5, ())
+            .ok()
+            .or_else(|| {
+                self.late_layer_shell
+                    .as_ref()
+                    .map(|(_, shell)| shell.clone())
+            })
+    }
 }
 
 impl<T> WindowState<T> {
@@ -4340,6 +4362,7 @@ impl<T> Default for WindowState<T> {
     fn default() -> Self {
         Self {
             outputs: Vec::new(),
+            late_layer_shell: None,
             current_surface: None,
             keyboard_surface: None,
             active_surfaces: HashMap::new(),
@@ -4690,7 +4713,24 @@ impl<T: 'static> Dispatch<wl_registry::WlRegistry, ()> for WindowState<T> {
                     .message
                     .push((None, DispatchMessageInner::NewDisplay(output)));
             }
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } if interface == ZwlrLayerShellV1::interface().name => {
+                if state.late_layer_shell.is_none() && version >= 3 {
+                    let shell = proxy.bind::<ZwlrLayerShellV1, _, _>(name, version.min(5), qh, ());
+                    state.late_layer_shell = Some((name, shell));
+                }
+            }
             wl_registry::Event::GlobalRemove { name } => {
+                if state
+                    .late_layer_shell
+                    .as_ref()
+                    .is_some_and(|(late, _)| *late == name)
+                {
+                    state.late_layer_shell = None;
+                }
                 if state
                     .last_wloutput
                     .as_ref()
@@ -8468,9 +8508,7 @@ impl<T: 'static> WindowState<T> {
                                 // recovery so the compositor can move them on show.
                                 let bound_output = (!recreate_lost_active).then_some(output_display);
                                 let wl_surface = wmcompositer.create_surface(&qh, ()); // and create a surface. if two or more,
-                                let Ok(layer_shell) = globals
-                                    .bind::<ZwlrLayerShellV1, _, _>(&qh, 3..=5, ())
-                                else {
+                                let Some(layer_shell) = window_state.layer_shell(&globals, &qh) else {
                                     // A compositor may offer no layer shell to some clients.
                                     log::warn!("No zwlr_layer_shell_v1 for a new layer surface; skipping it");
                                     continue;
@@ -8664,9 +8702,7 @@ impl<T: 'static> WindowState<T> {
 
 
                                     let wl_surface = wmcompositer.create_surface(&qh, ()); // and create a surface. if two or more,
-                                    let Ok(layer_shell) = globals
-                                        .bind::<ZwlrLayerShellV1, _, _>(&qh, 3..=5, ())
-                                    else {
+                                    let Some(layer_shell) = window_state.layer_shell(&globals, &qh) else {
                                         // A compositor may offer no layer shell to some clients.
                                         log::warn!("No zwlr_layer_shell_v1 for a new layer surface; skipping it");
                                         continue;
