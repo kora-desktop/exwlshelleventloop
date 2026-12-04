@@ -29,6 +29,11 @@ jobs:
               run: cargo clippy -- -D warnings
             - name: Run tests
               run: cargo test --verbose
+            # The default features leave the desktop modules out.
+            - name: Run desktop preview tests
+              run: |
+                cargo test -p layershellev --features workspaces --lib workspace_preview
+                cargo test -p iced_layershell --features workspaces --lib workspace_preview
 
     release:
         permissions:
