@@ -1105,6 +1105,8 @@ where
             if relaid_out {
                 let _ = ui.update(&[], cursor, &mut window.renderer, &mut self.messages);
             }
+            #[cfg(feature = "workspaces")]
+            crate::workspace_preview::begin_frame();
             ui.draw(
                 &mut window.renderer,
                 window.state.theme(),
@@ -1185,6 +1187,15 @@ where
 
         // get layer_shell_id so that layer_shell_window can be drop, and ev can be borrow mut
         let layer_shell_id = layer_shell_window.id();
+
+        // Desktops this frame drew go to the compositor before the present that
+        // commits it, so each lands in the same frame as the content around it.
+        #[cfg(feature = "workspaces")]
+        {
+            let placements =
+                crate::workspace_preview::finish_frame(window.state.application_scale_factor());
+            ev.set_workspace_previews(layer_shell_id, &placements);
+        }
 
         Self::handle_ui_state(
             ev,
