@@ -104,6 +104,15 @@ pub(crate) fn finish_frame(scale: f64) -> Vec<Placement> {
     placements(&drawn, scale)
 }
 
+/// Runs `draw` and returns what it returns with the previews drawn in it, as
+/// the event loop sends them for a frame at `scale`. For testing views that
+/// hold previews.
+pub fn recorded<R>(scale: f64, draw: impl FnOnce() -> R) -> (R, Vec<Placement>) {
+    begin_frame();
+    let out = draw();
+    (out, finish_frame(scale))
+}
+
 #[allow(clippy::cast_possible_truncation)]
 fn edges(rect: Rectangle, scale: f64) -> [i32; 4] {
     let at = |v: f32| (f64::from(v) * scale).round() as i32;
@@ -447,5 +456,7 @@ mod tests {
         });
         assert_eq!(finish_frame(1.0).len(), 1);
         assert!(finish_frame(1.0).is_empty());
+        let (answer, none) = recorded(1.0, || 42);
+        assert_eq!((answer, none), (42, Vec::new()));
     }
 }
