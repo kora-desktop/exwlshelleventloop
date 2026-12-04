@@ -151,6 +151,8 @@ mod strtoshape;
 pub mod tooltip;
 #[cfg(feature = "cosmic-toplevel")]
 mod toplevel_identity;
+#[cfg(feature = "workspaces")]
+pub mod workspace_preview;
 pub mod workspace_transition;
 
 use events::DispatchMessageInner;
@@ -1561,6 +1563,14 @@ pub struct WindowState<T> {
     /// Screencopy protocol state
     #[cfg(feature = "workspaces")]
     workspaces: ext_workspace::WorkspacesState,
+    /// Desktops the compositor draws live into our surfaces.
+    #[cfg(feature = "workspaces")]
+    workspace_preview_manager: Option<
+        workspace_preview::kora_workspace_preview_manager_v1::KoraWorkspacePreviewManagerV1,
+    >,
+    /// The previews on each surface (keyed by surface protocol ID).
+    #[cfg(feature = "workspaces")]
+    workspace_previews: HashMap<u32, workspace_preview::SurfacePreviews>,
     #[cfg(feature = "screencopy")]
     screencopy: screencopy::ScreencopyState,
     /// Cached QueueHandle for use after event_queue is taken by the event loop
@@ -1709,6 +1719,10 @@ impl<T> WindowState<T> {
         }
         if let Some(exclusion) = self.capture_exclusions.remove(&surface_id) {
             exclusion.destroy();
+        }
+        #[cfg(feature = "workspaces")]
+        if let Some(mut previews) = self.workspace_previews.remove(&surface_id) {
+            previews.clear();
         }
         if let Some(visibility_obj) = self
             .layer_surface_visibility_controllers
@@ -4524,6 +4538,10 @@ impl<T> Default for WindowState<T> {
             ext_toplevel_handles: HashMap::new(),
             #[cfg(feature = "workspaces")]
             workspaces: ext_workspace::WorkspacesState::default(),
+            #[cfg(feature = "workspaces")]
+            workspace_preview_manager: None,
+            #[cfg(feature = "workspaces")]
+            workspace_previews: HashMap::new(),
             #[cfg(feature = "screencopy")]
             screencopy: screencopy::ScreencopyState::new(),
             queue_handle: None,
@@ -6513,6 +6531,11 @@ delegate_noop!(@<T> WindowState<T>: ignore cosmic_protocols::image_capture_sourc
 #[cfg(all(feature = "screencopy", feature = "workspaces"))]
 delegate_noop!(@<T> WindowState<T>: ignore kora_image_capture_size::kora_image_capture_size_manager_v1::KoraImageCaptureSizeManagerV1);
 
+#[cfg(feature = "workspaces")]
+delegate_noop!(@<T> WindowState<T>: ignore workspace_preview::kora_workspace_preview_manager_v1::KoraWorkspacePreviewManagerV1);
+#[cfg(feature = "workspaces")]
+delegate_noop!(@<T> WindowState<T>: ignore workspace_preview::kora_workspace_preview_v1::KoraWorkspacePreviewV1);
+
 // Tooltip protocol delegates
 delegate_noop!(@<T> WindowState<T>: ignore tooltip::zcosmic_tooltip_manager_v1::ZcosmicTooltipManagerV1);
 delegate_noop!(@<T> WindowState<T>: ignore capture_exclusion::kora_capture_exclusion_manager_v1::KoraCaptureExclusionManagerV1);
@@ -7716,6 +7739,17 @@ impl<T: 'static> WindowState<T> {
             }
             if self.workspaces.realm_manager.is_some() {
                 log::info!("Successfully bound kora_workspace_realm_manager_v1");
+            }
+            self.workspace_preview_manager = globals
+                .bind::<workspace_preview::kora_workspace_preview_manager_v1::KoraWorkspacePreviewManagerV1, _, _>(
+                    &qh,
+                    1..=1,
+                    (),
+                )
+                .ok();
+            workspace_preview::set_supported(self.workspace_preview_manager.is_some());
+            if self.workspace_preview_manager.is_some() {
+                log::info!("Successfully bound kora_workspace_preview_manager_v1");
             }
         }
 
@@ -9537,6 +9571,41 @@ impl<T: 'static> WindowState<T> {
     pub fn request_next_present(&mut self, id: id::Id) {
         self.get_mut_unit_with_id(id)
             .map(WindowStateUnit::request_next_present);
+    }
+
+    /// Places desktops the compositor draws live on the surface `id`, in
+    /// surface-local logical pixels; ones left out are removed. Takes effect
+    /// with the surface's next commit, so call it before presenting the frame
+    /// the placements belong to. Does nothing without the compositor's
+    /// support ([`workspace_preview::supported`]).
+    #[cfg(feature = "workspaces")]
+    pub fn set_workspace_previews(
+        &mut self,
+        id: id::Id,
+        placements: &[workspace_preview::Placement],
+    ) {
+        let Some(manager) = self.workspace_preview_manager.as_ref() else {
+            return;
+        };
+        let Some(unit) = self.units.iter().find(|unit| unit.id == id) else {
+            return;
+        };
+        let key = unit.wl_surface.id().protocol_id();
+        if placements.is_empty() && !self.workspace_previews.contains_key(&key) {
+            return;
+        }
+        let previews = self.workspace_previews.entry(key).or_default();
+        let workspaces = &self.workspaces;
+        previews.place(
+            manager,
+            &unit.wl_surface,
+            |workspace| workspaces.handle(workspace).cloned(),
+            placements,
+            &unit.qh,
+        );
+        if previews.is_empty() {
+            self.workspace_previews.remove(&key);
+        }
     }
 
     pub fn reset_present_slot(&mut self, id: id::Id) {

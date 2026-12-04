@@ -11,6 +11,8 @@ pub mod session_hold;
 mod user_interface;
 
 pub mod settings;
+#[cfg(feature = "workspaces")]
+pub mod workspace_preview;
 
 pub mod reexport {
     pub use layershellev::LayerTransition;
