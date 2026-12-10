@@ -1070,6 +1070,16 @@ pub enum ImePurpose {
     ///
     /// For example, that could alter OSK on Wayland to show extra buttons.
     Terminal,
+    /// The IME is used to input an email address.
+    Email,
+    /// The IME is used to input a web address.
+    Url,
+    /// The IME is used to input a number, which may have a sign and a decimal point.
+    Number,
+    /// The IME is used to input digits only, such as a code.
+    Digits,
+    /// The IME is used to input a phone number.
+    Phone,
 }
 
 #[derive(Debug)]
@@ -3759,6 +3769,11 @@ impl ZwpTextInputV3Ext for ZwpTextInputV3 {
             ImePurpose::Normal => (ContentHint::None, ContentPurpose::Normal),
             ImePurpose::Password => (ContentHint::SensitiveData, ContentPurpose::Password),
             ImePurpose::Terminal => (ContentHint::None, ContentPurpose::Terminal),
+            ImePurpose::Email => (ContentHint::None, ContentPurpose::Email),
+            ImePurpose::Url => (ContentHint::None, ContentPurpose::Url),
+            ImePurpose::Number => (ContentHint::None, ContentPurpose::Number),
+            ImePurpose::Digits => (ContentHint::None, ContentPurpose::Digits),
+            ImePurpose::Phone => (ContentHint::None, ContentPurpose::Phone),
         };
         self.set_content_type(hint, purpose);
     }
