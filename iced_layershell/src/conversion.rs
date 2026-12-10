@@ -234,6 +234,11 @@ pub fn ime_purpose(purpose: input_method::Purpose) -> layershellev::ImePurpose {
         input_method::Purpose::Normal => layershellev::ImePurpose::Normal,
         input_method::Purpose::Secure => layershellev::ImePurpose::Password,
         input_method::Purpose::Terminal => layershellev::ImePurpose::Terminal,
+        input_method::Purpose::Email => layershellev::ImePurpose::Email,
+        input_method::Purpose::Url => layershellev::ImePurpose::Url,
+        input_method::Purpose::Number => layershellev::ImePurpose::Number,
+        input_method::Purpose::Digits => layershellev::ImePurpose::Digits,
+        input_method::Purpose::Phone => layershellev::ImePurpose::Phone,
     }
 }
 
@@ -444,5 +449,28 @@ mod pointer_tests {
     fn other_events_convert_alone() {
         let events = window_events(&LayerShellEvent::CursorLeft, 1.0, ModifiersState::empty());
         assert_eq!(events, vec![IcedEvent::Mouse(mouse::Event::CursorLeft)]);
+    }
+}
+
+#[cfg(test)]
+mod ime_purpose_tests {
+    use super::ime_purpose;
+    use iced_core::input_method::Purpose;
+    use layershellev::ImePurpose;
+
+    #[test]
+    fn every_purpose_keeps_its_meaning() {
+        for (purpose, expected) in [
+            (Purpose::Normal, ImePurpose::Normal),
+            (Purpose::Secure, ImePurpose::Password),
+            (Purpose::Terminal, ImePurpose::Terminal),
+            (Purpose::Email, ImePurpose::Email),
+            (Purpose::Url, ImePurpose::Url),
+            (Purpose::Number, ImePurpose::Number),
+            (Purpose::Digits, ImePurpose::Digits),
+            (Purpose::Phone, ImePurpose::Phone),
+        ] {
+            assert_eq!(ime_purpose(purpose), expected);
+        }
     }
 }
