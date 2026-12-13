@@ -462,6 +462,7 @@ where
                 });
         }
 
+        window.frames.begin(window.state.theme());
         ui.draw(
             &mut window.renderer,
             window.state.theme(),

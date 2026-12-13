@@ -1110,6 +1110,7 @@ where
             }
             #[cfg(feature = "workspaces")]
             crate::workspace_preview::begin_frame();
+            window.frames.begin(window.state.theme());
             ui.draw(
                 &mut window.renderer,
                 window.state.theme(),
