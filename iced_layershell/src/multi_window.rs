@@ -386,6 +386,7 @@ where
     user_interfaces: UserInterfaces<P>,
     waiting_layer_shell_actions: Vec<(Option<IcedId>, LayershellCustomAction)>,
     iced_events: Vec<(IcedId, IcedEvent)>,
+    swipe: crate::swipe::Swipe,
     messages: Vec<P::Message>,
     /// What the program asked to announce, for the next published tree.
     announcements: Vec<String>,
@@ -493,6 +494,7 @@ where
             user_interfaces: UserInterfaces::new(application),
             waiting_layer_shell_actions: Default::default(),
             iced_events: Default::default(),
+            swipe: Default::default(),
             messages: Default::default(),
             announcements: Vec::new(),
             #[cfg(feature = "a11y")]
@@ -1567,6 +1569,7 @@ where
             window.mouse_interaction = mouse::Interaction::Idle;
         }
 
+        self.iced_events.extend(self.swipe.hear(iced_id, &event));
         for event in conversion::window_events(
             &event,
             window.state.application_scale_factor(),
