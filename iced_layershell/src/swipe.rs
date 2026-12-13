@@ -40,6 +40,11 @@ impl Swipe {
             .take_if(|_| is_over)
             .map(|surface| (surface, IcedEvent::Mouse(mouse::Event::ScrollEnded)))
     }
+
+    /// `surface` closed, and hears nothing any more.
+    pub fn closed(&mut self, surface: IcedId) {
+        self.surface.take_if(|told| *told == surface);
+    }
 }
 
 #[cfg(test)]
