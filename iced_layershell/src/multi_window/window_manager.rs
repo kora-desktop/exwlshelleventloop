@@ -27,6 +27,8 @@ where
     pub surface: C::Surface,
     pub state: State<P>,
     pub mouse_interaction: mouse::Interaction,
+    /// When the window last drew, and with which theme, for the widgets that ease.
+    pub frames: iced_core::animation::transition::Frames,
     preedit: Option<Preedit<P::Renderer>>,
     ime_state: Option<(iced_core::Rectangle, input_method::Purpose)>,
     /// The text around the caret, as last given to the input method.
@@ -113,6 +115,7 @@ where
                 surface,
                 state,
                 mouse_interaction: mouse::Interaction::Idle,
+                frames: Default::default(),
                 preedit: None,
                 ime_state: None,
                 ime_surrounding: None,
