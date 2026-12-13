@@ -1288,9 +1288,7 @@ where
         };
         self.cached_layer_dimensions.remove(&iced_id);
 
-        // Events still queued for it would never be handed out, and the
-        // automation door would wait on them for ever.
-        self.iced_events.retain(|(id, _)| *id != iced_id);
+        event_queue::closed(&mut self.iced_events, &mut self.swipe, iced_id);
 
         #[cfg(all(feature = "automation", target_os = "linux"))]
         {
@@ -2552,12 +2550,14 @@ where
         );
 
         let mut rebuilds = Vec::new();
-        let mut deferred_events = Vec::new();
+        let (events, mut deferred_events) =
+            event_queue::part(mem::take(&mut self.iced_events), |iced_id| {
+                self.window_manager.get_mut(iced_id).is_some()
+            });
         // Group only adjacent events: a release in a departing window must reach
         // its widgets and subscriptions before a later press in another window.
-        for (iced_id, window_events) in event_queue::batches(mem::take(&mut self.iced_events)) {
+        for (iced_id, window_events) in event_queue::batches(events) {
             let Some(window) = self.window_manager.get_mut(iced_id) else {
-                deferred_events.extend(window_events.into_iter().map(|event| (iced_id, event)));
                 continue;
             };
 
