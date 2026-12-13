@@ -780,6 +780,9 @@ pub enum WindowEvent {
     PixelDelta {
         x: f32,
         y: f32,
+        /// Fingers on a touchpad, whose scroll ends with a [`WindowEvent::ScrollStop`]. A
+        /// pointing stick's need not.
+        is_fingers: bool,
     },
     ScrollStop,
     TouchDown {
@@ -1048,13 +1051,15 @@ impl From<&DispatchMessage> for WindowEvent {
                     source,
                     Some(AxisSource::Finger) | Some(AxisSource::Continuous)
                 );
-                if horizontal.stop && vertical.stop {
+                // A swipe stops only on the axes it moved along.
+                if horizontal.stop || vertical.stop {
                     WindowEvent::ScrollStop
                 } else if is_touchpad {
                     // Surface (logical) pixels, as the cursor position is.
                     WindowEvent::PixelDelta {
                         x: -horizontal.absolute as f32,
                         y: -vertical.absolute as f32,
+                        is_fingers: matches!(source, Some(AxisSource::Finger)),
                     }
                 } else {
                     // Wheel (or unknown source): logical "lines", scale-independent
