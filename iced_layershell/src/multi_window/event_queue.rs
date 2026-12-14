@@ -1,6 +1,22 @@
 use iced_core::{Event, window::Id};
 
-pub(super) fn batches(events: Vec<(Id, Event)>) -> impl Iterator<Item = (Id, Vec<Event>)> {
+use crate::swipe::Swipe;
+
+type Events = Vec<(Id, Event)>;
+
+/// Parts the events of open windows from those that wait for one still joining.
+pub(super) fn part(events: Events, mut is_open: impl FnMut(Id) -> bool) -> (Events, Events) {
+    events.into_iter().partition(|(window, _)| is_open(*window))
+}
+
+/// `window` closed: what is queued or would still come for it can never be handed out, and
+/// the loop would wake for it for ever.
+pub(super) fn closed(events: &mut Events, swipe: &mut Swipe, window: Id) {
+    events.retain(|(id, _)| *id != window);
+    swipe.closed(window);
+}
+
+pub(super) fn batches(events: Events) -> impl Iterator<Item = (Id, Vec<Event>)> {
     let mut events = events.into_iter().peekable();
 
     std::iter::from_fn(move || {
@@ -56,6 +72,43 @@ mod tests {
                 batches(events).collect::<Vec<_>>(),
                 vec![(drawer, vec![release(key)]), (main, vec![press(key)])],
             );
+        }
+    }
+
+    #[test]
+    fn a_window_that_closed_under_a_swipe_does_not_wake_the_loop() {
+        use crate::event::WindowEvent;
+
+        let [panel, popover] = [Id::unique(), Id::unique()];
+        let swiped = WindowEvent::PixelDelta {
+            x: 0.0,
+            y: 4.0,
+            is_fingers: true,
+        };
+
+        for is_closed in [true, false] {
+            for end in [
+                WindowEvent::ScrollStop,
+                WindowEvent::CursorMoved { x: 9.0, y: 9.0 },
+            ] {
+                let mut swipe = Swipe::default();
+                let mut events: Vec<_> = swipe.hear(popover, &swiped).into_iter().collect();
+                assert_eq!(events.len(), 1);
+                if is_closed {
+                    closed(&mut events, &mut swipe, popover);
+                }
+                // The fingers lift over the panel.
+                events.extend(swipe.hear(panel, &end));
+
+                let mut wakes = 0;
+                for _ in 0..20 {
+                    let (_, waiting) = part(std::mem::take(&mut events), |window| window == panel);
+                    wakes += usize::from(!waiting.is_empty());
+                    events = waiting;
+                }
+                // One still joining is waited for.
+                assert_eq!(wakes, if is_closed { 0 } else { 20 }, "{end:?}");
+            }
         }
     }
 

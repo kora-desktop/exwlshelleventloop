@@ -68,7 +68,7 @@ pub fn window_event(
             delta: mouse::ScrollDelta::Lines { x: *x, y: *y },
         })),
 
-        LayerShellEvent::PixelDelta { x, y } => {
+        LayerShellEvent::PixelDelta { x, y, .. } => {
             let (x, y) = scale_down((f64::from(*x), f64::from(*y)), application_scale_factor);
             Some(IcedEvent::Mouse(mouse::Event::WheelScrolled {
                 delta: mouse::ScrollDelta::Pixels {
