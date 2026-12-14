@@ -89,6 +89,9 @@ where
     use layershellev::calloop::channel::channel;
     let (message_sender, message_receiver) = channel::<Action<P::Message>>();
 
+    // Every window's draw is followed by `take_frame_request`.
+    iced_core::animation::transition::enable(true);
+
     let boot_span = iced_debug::boot();
     let proxy = IcedProxy::new(message_sender);
 
@@ -1109,6 +1112,7 @@ where
             }
             #[cfg(feature = "workspaces")]
             crate::workspace_preview::begin_frame();
+            window.frames.begin(window.state.theme());
             ui.draw(
                 &mut window.renderer,
                 window.state.theme(),
@@ -1209,6 +1213,11 @@ where
             &mut self.iced_events,
             Some(&mut *compositor),
         );
+
+        // A widget that started easing while it drew needs the next frame too.
+        if iced_core::animation::transition::take_frame_request() {
+            ev.request_refresh(layer_shell_id, RefreshRequest::NextFrame);
+        }
 
         window.draw_preedit();
 

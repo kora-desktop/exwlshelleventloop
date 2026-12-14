@@ -20,6 +20,8 @@ where
     pub surface: C::Surface,
     pub state: State<P>,
     pub mouse_interaction: mouse::Interaction,
+    /// When the window last drew, and with which theme, for the widgets that ease.
+    pub frames: iced_core::animation::transition::Frames,
 }
 
 pub struct WindowManager<P: Program, C: Compositor>
@@ -95,6 +97,7 @@ where
                 surface,
                 state,
                 mouse_interaction: mouse::Interaction::Idle,
+                frames: Default::default(),
             },
         );
         self.entries
