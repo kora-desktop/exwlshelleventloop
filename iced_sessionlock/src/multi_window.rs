@@ -62,6 +62,9 @@ where
     use sessionlockev::calloop::channel::channel;
 
     let (message_sender, message_receiver) = channel::<Action<P::Message>>();
+    // Every window's draw is followed by `take_frame_request`.
+    iced_core::animation::transition::enable(true);
+
     let boot_span = debug::boot();
     let proxy = IcedProxy::new(message_sender);
 
@@ -459,6 +462,7 @@ where
                 });
         }
 
+        window.frames.begin(window.state.theme());
         ui.draw(
             &mut window.renderer,
             window.state.theme(),
@@ -479,6 +483,11 @@ where
             &mut self.clipboard,
             &mut self.iced_events,
         );
+
+        // A widget that started easing while it drew needs the next frame too.
+        if iced_core::animation::transition::take_frame_request() {
+            ev.request_refresh(session_lock_id, RefreshRequest::NextFrame);
+        }
 
         let present_span = debug::present(iced_id);
         match compositor.present(
