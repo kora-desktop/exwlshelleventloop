@@ -123,6 +123,9 @@ pub enum LayerTransition {
     Notification,
     ContextMenu,
     Modal,
+    /// A card a dock or panel raises above itself; a compositor without its own motion for
+    /// one moves it as [`Self::Panel`].
+    Card,
 }
 
 /// layershell settings to create a new layershell surface
