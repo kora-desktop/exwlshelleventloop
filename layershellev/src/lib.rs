@@ -4720,9 +4720,20 @@ impl<T> WindowState<T> {
         }
     }
 
+    /// Close a surface. One asked for and not made yet is never made: it would stay open
+    /// with nothing left to close it.
     pub fn request_close(&mut self, id: id::Id) {
-        self.get_mut_unit_with_id(id)
-            .map(WindowStateUnit::request_close);
+        if let Some(unit) = self.get_mut_unit_with_id(id) {
+            unit.request_close();
+            return;
+        }
+        self.return_data.retain(|data| match data {
+            ReturnData::NewLayerShell((_, made, _))
+            | ReturnData::NewPopUp((_, made, _))
+            | ReturnData::NewXdgBase((_, made, _))
+            | ReturnData::NewInputPanel((_, made, _)) => *made != id,
+            _ => true,
+        });
     }
 
     pub fn get_binding_mut(&mut self, id: id::Id) -> Option<&mut T> {
