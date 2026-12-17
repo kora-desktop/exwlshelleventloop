@@ -2969,11 +2969,14 @@ fn run_clipboard(
         ));
     }
 
-    // Outgoing drag-and-drop requests issued by widgets via `shell.start_dnd(..)`.
-    // We support starting a drag (source side); the incoming drop path is
-    // auto-handled in layershellev, so the other requests are no-ops here.
+    // Drag-and-drop requests issued by widgets through the shell: starting a
+    // drag, and reading what a drag hovering us offers before it is dropped
+    // (`shell.request_dnd_data`). The rest of the incoming side is handled in
+    // layershellev, so the other requests are no-ops here.
     for request in requests.dnd_requests {
-        if let iced_core::dnd::Request::StartDrag {
+        if let iced_core::dnd::Request::RequestData { mime_type } = request {
+            ev.request_dnd_data(mime_type);
+        } else if let iced_core::dnd::Request::StartDrag {
             mime_types,
             actions,
             data,
