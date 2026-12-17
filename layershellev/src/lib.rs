@@ -119,6 +119,7 @@ pub use waycrate_xkbkeycode::keyboard;
 pub use waycrate_xkbkeycode::xkb_keyboard;
 
 mod activation_token;
+mod dnd_read;
 pub use activation_token::ActivationTokenReply;
 pub mod adaptive_foreground;
 pub mod background_effect;
@@ -1112,7 +1113,7 @@ const URI_LIST_MIME: &str = "text/uri-list";
 const URI_LIST_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The drag-and-drop offer currently hovering one of our surfaces.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct DndCurrent {
     /// The hovering offer (destroyed on leave, or after a completed drop).
     offer: WlDataOffer,
@@ -1125,6 +1126,17 @@ struct DndCurrent {
     /// empty if none ever is, because that event is only sent when the action
     /// CHANGES and it starts out empty. See [`DndCurrent::finish`].
     action: DndAction,
+    /// What the app asked to read of the offer while it hovers, and what came
+    /// back (see `request_dnd_data`).
+    reads: dnd_read::OfferReads,
+}
+
+/// A hover read whose socket waits for the event loop to watch it.
+#[derive(Debug)]
+struct QueuedDndRead {
+    offer: ObjectId,
+    mime: String,
+    reader: std::os::unix::net::UnixStream,
 }
 
 impl DndCurrent {
@@ -1286,6 +1298,11 @@ pub struct WindowState<T> {
     last_input_serial: Option<u32>,
     /// Live drag-icon resources, kept alive for the duration of an outgoing drag.
     dnd_icon: Option<DndIconResources>,
+    /// What our own drag in flight offers, so a hover read of it is answered
+    /// here instead of through a socket our own source would write on this thread.
+    dnd_source_data: Option<DndSourceData>,
+    /// Hover reads asked for since the event loop last ran its idle pass.
+    dnd_reads_queued: Vec<QueuedDndRead>,
     /// Compositor + shm cached at loop start (the originals are taken by the loop)
     /// so `start_drag` can build the drag-icon surface.
     cached_compositor: Option<WlCompositor>,
@@ -3103,6 +3120,117 @@ impl<T: 'static> WindowState<T> {
         Some(paths)
     }
 
+    /// Read what the drag hovering us offers as `mime`, without waiting for the
+    /// drop, the way GTK and Qt let a destination look before it takes.
+    ///
+    /// The data comes back as a `DndDataReceived` to the surface under the
+    /// drag, once per offer and type: a second request is answered from what
+    /// was read, or by the read already under way. The read never blocks the
+    /// event loop, and the drag's leave or drop drops it unfinished. Nothing
+    /// answers a type the offer lacks, a read that failed, or a request with
+    /// no drag over us.
+    pub fn request_dnd_data(&mut self, mime: String) {
+        use std::os::fd::AsFd;
+
+        let self_drag = self.dnd_source_origin.is_some();
+        let Some(dnd) = self.dnd_current.as_mut() else {
+            log::debug!(target: "kcopy_dnd", "request_dnd_data({mime}): no drag over us");
+            return;
+        };
+        let offered = self
+            .dnd_offer_mimes
+            .get(&dnd.offer.id())
+            .map_or(&[][..], Vec::as_slice);
+        match dnd.reads.answer(offered, &mime) {
+            dnd_read::Answer::Nothing | dnd_read::Answer::Pending => return,
+            dnd_read::Answer::Cached(data) => {
+                let data = data.to_vec();
+                let surface = dnd.surface_id;
+                self.deliver_dnd_data(surface, mime, data);
+                return;
+            }
+            dnd_read::Answer::Start => {}
+        }
+        // Our own drag: what it offers is here, and the source that would write
+        // it to a socket runs on this very thread.
+        if self_drag
+            && let Some(own) = self.dnd_source_data.as_ref()
+            && let Some(data) = own
+                .mime_types
+                .iter()
+                .position(|m| *m == mime)
+                .and_then(|i| own.data.get(i))
+        {
+            let data = data.clone();
+            let surface = dnd.surface_id;
+            dnd.reads.finished(&mime, Some(data.clone()));
+            self.deliver_dnd_data(surface, mime, data);
+            return;
+        }
+        let Some(backend) = dnd.offer.backend().upgrade() else {
+            return;
+        };
+        let Ok((reader, writer)) = std::os::unix::net::UnixStream::pair() else {
+            dnd.reads.finished(&mime, None);
+            return;
+        };
+        if reader.set_nonblocking(true).is_err() {
+            dnd.reads.finished(&mime, None);
+            return;
+        }
+        dnd.offer.receive(mime.clone(), writer.as_fd());
+        let _ = Connection::from_backend(backend).flush();
+        // The source holds its own copy now; ours must close for the reader to
+        // see the end.
+        drop(writer);
+        dnd.reads.queued(&mime);
+        log::debug!(target: "kcopy_dnd", "request_dnd_data({mime}): reading");
+        self.dnd_reads_queued.push(QueuedDndRead {
+            offer: dnd.offer.id(),
+            mime,
+            reader,
+        });
+        // The idle pass that watches the socket runs after this loop turn.
+        if let Some(tick) = &self.tick_sender {
+            tick.ping();
+        }
+    }
+
+    /// Hand `data` to the app on `surface`, waking the pass that delivers it.
+    fn deliver_dnd_data(&mut self, surface: Option<id::Id>, mime_type: String, data: Vec<u8>) {
+        self.message.push((
+            surface,
+            DispatchMessageInner::DndDataReceived { mime_type, data },
+        ));
+        if let Some(tick) = &self.tick_sender {
+            tick.ping();
+        }
+    }
+
+    /// A watched hover read of `offer` ended, with its data or `None`.
+    fn dnd_read_ended(&mut self, offer: &ObjectId, mime: String, result: Option<Vec<u8>>) {
+        let Some(dnd) = self
+            .dnd_current
+            .as_mut()
+            .filter(|dnd| dnd.offer.id() == *offer)
+        else {
+            return;
+        };
+        let surface = dnd.surface_id;
+        let Some(data) = dnd.reads.finished(&mime, result).map(<[u8]>::to_vec) else {
+            log::info!(target: "kcopy_dnd", "hover read of {mime} failed");
+            return;
+        };
+        self.deliver_dnd_data(surface, mime, data);
+    }
+
+    /// The offer `dnd` ends: stop every read of it still open.
+    fn end_dnd_reads(&mut self, dnd: &DndCurrent) {
+        self.to_remove_tokens.extend(dnd.reads.tokens());
+        let offer = dnd.offer.id();
+        self.dnd_reads_queued.retain(|read| read.offer != offer);
+    }
+
     /// Begin an outgoing Wayland drag-and-drop from the pointer-focused surface,
     /// offering `mime_types` with the parallel pre-serialized `data`, advertising
     /// the given DnD action `bits`. No custom drag icon for now — the compositor
@@ -3142,13 +3270,12 @@ impl<T: 'static> WindowState<T> {
             }
         };
 
-        let source = manager.create_data_source(
-            &qh,
-            DndSourceData {
-                mime_types: mime_types.clone(),
-                data,
-            },
-        );
+        let offered = DndSourceData {
+            mime_types: mime_types.clone(),
+            data,
+        };
+        self.dnd_source_data = Some(offered.clone());
+        let source = manager.create_data_source(&qh, offered);
         for mime in &mime_types {
             source.offer(mime.clone());
         }
@@ -4437,6 +4564,8 @@ impl<T> Default for WindowState<T> {
             data_device: None,
             dnd_offer_mimes: HashMap::new(),
             dnd_current: None,
+            dnd_source_data: None,
+            dnd_reads_queued: Vec::new(),
             selection_offer: None,
             dnd_source_origin: None,
             last_button_serial: None,
@@ -5505,6 +5634,7 @@ impl<T: 'static> Dispatch<WlDataDevice, ()> for WindowState<T> {
                 // so it says so rather than dropping the previous drag on the
                 // floor the way the missing leave on a non-file drop used to.
                 if let Some(prev) = state.dnd_current.take() {
+                    state.end_dnd_reads(&prev);
                     state.dnd_offer_mimes.remove(&prev.offer.id());
                     prev.offer.destroy();
                     state
@@ -5550,6 +5680,7 @@ impl<T: 'static> Dispatch<WlDataDevice, ()> for WindowState<T> {
                         // `set_actions` above with an `action` event of its own,
                         // which the `WlDataOffer` dispatch records here.
                         action: DndAction::empty(),
+                        reads: dnd_read::OfferReads::default(),
                     });
                 }
             }
@@ -5567,6 +5698,7 @@ impl<T: 'static> Dispatch<WlDataDevice, ()> for WindowState<T> {
             wl_data_device::Event::Leave => {
                 log::info!(target: "kcopy_dnd", "Leave");
                 if let Some(dnd) = state.dnd_current.take() {
+                    state.end_dnd_reads(&dnd);
                     state.dnd_offer_mimes.remove(&dnd.offer.id());
                     dnd.offer.destroy();
                     state
@@ -5579,6 +5711,7 @@ impl<T: 'static> Dispatch<WlDataDevice, ()> for WindowState<T> {
             wl_data_device::Event::Drop => {
                 log::info!(target: "kcopy_dnd", "Drop (current={})", state.dnd_current.is_some());
                 if let Some(dnd) = state.dnd_current.take() {
+                    state.end_dnd_reads(&dnd);
                     let surface_id = dnd.surface_id;
                     // Notify the drop happened (position-flow consumers track the
                     // last DndMotion); the uri-list auto-read below stays for
@@ -5592,6 +5725,14 @@ impl<T: 'static> Dispatch<WlDataDevice, ()> for WindowState<T> {
                     let is_self_drop = state.dnd_source_origin.is_some();
                     if dnd.has_uri_list && is_self_drop {
                         dnd.finish();
+                    } else if let Some(read) = dnd.reads.data(URI_LIST_MIME) {
+                        // Read while it hovered: no second trip to the source.
+                        dnd.finish();
+                        for path in parse_uri_list(read) {
+                            state
+                                .message
+                                .push((surface_id, DispatchMessageInner::FileDropped(path)));
+                        }
                     } else if dnd.has_uri_list {
                         // External drag: read the uri-list off a socketpair and emit
                         // FileDropped. A cooperating source writes immediately; the
@@ -5760,6 +5901,7 @@ impl<T: 'static> Dispatch<WlDataSource, DndSourceData> for WindowState<T> {
                     .push((origin, DispatchMessageInner::DndSourceCancelled));
                 source.destroy();
                 state.dnd_source_origin = None;
+                state.dnd_source_data = None;
                 if let Some(icon) = state.dnd_icon.take() {
                     icon.destroy();
                 }
@@ -5775,6 +5917,7 @@ impl<T: 'static> Dispatch<WlDataSource, DndSourceData> for WindowState<T> {
                     .push((origin, DispatchMessageInner::DndSourceFinished));
                 source.destroy();
                 state.dnd_source_origin = None;
+                state.dnd_source_data = None;
                 if let Some(icon) = state.dnd_icon.take() {
                     icon.destroy();
                 }
@@ -9476,6 +9619,52 @@ impl<T: 'static> WindowState<T> {
             )
             .expect("Cannot insert_source");
 
+        /// Watch a hover read's socket, reading what the source writes as it
+        /// comes, until it closes its end or the offer ends first.
+        fn watch_dnd_read<T: 'static, F: 'static>(
+            window_state: &mut WindowState<T>,
+            looph: &LoopHandle<'static, EventWrapper<WindowState<T>, F>>,
+            read: QueuedDndRead,
+        ) {
+            let QueuedDndRead {
+                offer,
+                mime,
+                reader,
+            } = read;
+            let (ended_offer, ended_mime) = (offer.clone(), mime.clone());
+            let mut buf = Vec::new();
+            let source = calloop::generic::Generic::new(
+                reader,
+                calloop::Interest::READ,
+                calloop::Mode::Level,
+            );
+            let watched = looph.insert_source(source, move |_, reader, wrapper| {
+                let reader: &std::os::unix::net::UnixStream = reader.as_ref();
+                let result = match dnd_read::pump(reader, &mut buf, dnd_read::HOVER_READ_LIMIT) {
+                    dnd_read::Pump::More => return Ok(calloop::PostAction::Continue),
+                    dnd_read::Pump::Done => Some(std::mem::take(&mut buf)),
+                    dnd_read::Pump::Failed => None,
+                };
+                wrapper
+                    .raw
+                    .dnd_read_ended(&ended_offer, ended_mime.clone(), result);
+                Ok(calloop::PostAction::Remove)
+            });
+            let Ok(token) = watched else {
+                window_state.dnd_read_ended(&offer, mime, None);
+                return;
+            };
+            // The offer may have ended between the request and this pass.
+            let wanted = window_state
+                .dnd_current
+                .as_mut()
+                .filter(|dnd| dnd.offer.id() == offer)
+                .is_some_and(|dnd| dnd.reads.watching(&mime, token));
+            if !wanted {
+                looph.remove(token);
+            }
+        }
+
         /// Wake the next pass: now for Wayland events, queued messages or a due
         /// frame; later for a retry or a timed redraw. Nothing else wakes the loop.
         fn schedule_next_pass<T: 'static, F: 'static>(
@@ -9543,6 +9732,9 @@ impl<T: 'static> WindowState<T> {
                     looph.remove(*token);
                 }
                 window_state.to_remove_tokens.clear();
+                for read in std::mem::take(&mut window_state.dnd_reads_queued) {
+                    watch_dnd_read(window_state, looph, read);
+                }
                 if let Some(VirtualKeyRelease { delay, time, key }) =
                     window_state.to_be_released_key
                 {
