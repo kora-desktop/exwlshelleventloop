@@ -9619,8 +9619,6 @@ impl<T: 'static> WindowState<T> {
             )
             .expect("Cannot insert_source");
 
-        /// Wake the next pass: now for Wayland events, queued messages or a due
-        /// frame; later for a retry or a timed redraw. Nothing else wakes the loop.
         /// Watch a hover read's socket, reading what the source writes as it
         /// comes, until it closes its end or the offer ends first.
         fn watch_dnd_read<T: 'static, F: 'static>(
@@ -9667,6 +9665,8 @@ impl<T: 'static> WindowState<T> {
             }
         }
 
+        /// Wake the next pass: now for Wayland events, queued messages or a due
+        /// frame; later for a retry or a timed redraw. Nothing else wakes the loop.
         fn schedule_next_pass<T: 'static, F: 'static>(
             window_state: &mut WindowState<T>,
             looph: &LoopHandle<'static, EventWrapper<WindowState<T>, F>>,
