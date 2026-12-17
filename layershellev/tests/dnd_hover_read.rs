@@ -179,6 +179,8 @@ struct Session {
     lines: Receiver<String>,
     seen: Vec<String>,
     serial: u32,
+    /// The socket's folder, removed when the session ends, a failed one included.
+    _runtime: tempfile::TempDir,
 }
 
 impl Session {
@@ -308,8 +310,6 @@ fn start() -> (Session, Child) {
             }
         }
     });
-    // The socket's folder must outlive the client's connect.
-    std::mem::forget(runtime);
     let session = Session {
         display,
         listening,
@@ -317,6 +317,7 @@ fn start() -> (Session, Child) {
         lines,
         seen: Vec::new(),
         serial: 0,
+        _runtime: runtime,
     };
     (session, child)
 }
