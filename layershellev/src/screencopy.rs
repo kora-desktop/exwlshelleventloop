@@ -159,8 +159,6 @@ pub(crate) struct BufferSwapchain {
     pub buffers: [ShmBuffer; 2],
     /// Index of the back buffer (being captured into)
     pub back: usize,
-    /// Protocol ID of the frame currently being captured into the back buffer.
-    pub in_flight: Option<u32>,
     /// Whether the frame in flight was told of any damage: none means the
     /// compositor found nothing new to draw.
     pub damaged: bool,
@@ -189,6 +187,9 @@ pub(crate) struct ScreencopyState {
     pub constraints: HashMap<u32, SessionConstraints>,
     /// Double-buffer swapchains keyed by toplevel ID
     pub swapchains: HashMap<u32, BufferSwapchain>,
+    /// Each session's frame, from its request until it is ready or failed.
+    /// The protocol allows one at a time, and its buffers stay until it answers.
+    pub frames: HashMap<u32, ExtImageCopyCaptureFrameV1>,
     /// Whether continuous capture is active (auto-recapture on Ready)
     pub continuous: bool,
     /// Target thumbnail dimensions for downscaling (set by StartContinuous)
@@ -231,6 +232,7 @@ impl ScreencopyState {
             sessions: HashMap::new(),
             constraints: HashMap::new(),
             swapchains: HashMap::new(),
+            frames: HashMap::new(),
             continuous: false,
             target_size: None,
             last_capture: HashMap::new(),
@@ -275,6 +277,9 @@ impl ScreencopyState {
     /// Wayland recycles object IDs, so anything left keyed under a dead
     /// toplevel becomes a trap for the next window that inherits the ID.
     pub fn forget_toplevel(&mut self, toplevel_id: u32) {
+        if let Some(frame) = self.frames.remove(&toplevel_id) {
+            frame.destroy();
+        }
         if let Some(session) = self.sessions.remove(&toplevel_id) {
             session.destroy();
         }
@@ -649,7 +654,6 @@ where
         BufferSwapchain {
             buffers: [buf0, buf1],
             back: 0,
-            in_flight: None,
             damaged: false,
         },
     );
@@ -668,37 +672,43 @@ fn swapchain_is_stale(state: &impl ScreencopyHandler, toplevel_id: u32) -> bool 
     !constraints.matches(buffer.width, buffer.height, buffer.shm_format)
 }
 
-/// Start capturing into the back buffer of the swapchain
+/// Start capturing into the back buffer of the swapchain, first making the
+/// buffers afresh when the session's constraints changed. Nothing is asked
+/// while the session's frame is out: a second one is a protocol error.
 fn capture_frame<D>(state: &mut D, toplevel_id: u32, qh: &QueueHandle<D>)
 where
-    D: ScreencopyHandler + Dispatch<ExtImageCopyCaptureFrameV1, CaptureFrameData> + 'static,
+    D: ScreencopyHandler
+        + Dispatch<ExtImageCopyCaptureFrameV1, CaptureFrameData>
+        + Dispatch<WlBuffer, BufferData>
+        + Dispatch<WlShmPool, ShmPoolData>
+        + 'static,
 {
-    // Don't start a new capture if one is already in flight
+    let sc = state.screencopy_state();
+    if sc.frames.contains_key(&toplevel_id) || !sc.sessions.contains_key(&toplevel_id) {
+        return;
+    }
+    if swapchain_is_stale(state, toplevel_id) {
+        state.screencopy_state_mut().swapchains.remove(&toplevel_id);
+    }
+    if !state
+        .screencopy_state()
+        .swapchains
+        .contains_key(&toplevel_id)
     {
-        let sc = state.screencopy_state();
-        if let Some(swap) = sc.swapchains.get(&toplevel_id) {
-            if swap.in_flight.is_some() {
-                return;
-            }
-        } else {
-            return;
-        }
+        create_swapchain(state, toplevel_id, qh);
     }
 
-    let sc = state.screencopy_state();
-    let Some(session) = sc.sessions.get(&toplevel_id) else {
+    let sc = state.screencopy_state_mut();
+    let (Some(session), Some(swap)) = (
+        sc.sessions.get(&toplevel_id),
+        sc.swapchains.get_mut(&toplevel_id),
+    ) else {
         return;
     };
-
     let frame = session.create_frame(qh, CaptureFrameData { toplevel_id });
 
     // Attach back buffer. Only a buffer never drawn into is all stale; after
     // that the compositor knows what changed, and draws and copies just that.
-    let swap = state
-        .screencopy_state_mut()
-        .swapchains
-        .get_mut(&toplevel_id)
-        .unwrap();
     let back = &mut swap.buffers[swap.back];
     frame.attach_buffer(&back.wl_buffer);
     if !back.captured {
@@ -706,9 +716,21 @@ where
         back.captured = true;
     }
     frame.capture();
-
-    swap.in_flight = Some(frame.id().protocol_id());
     swap.damaged = false;
+    sc.frames.insert(toplevel_id, frame);
+}
+
+/// Let a frame that answered go, so the session may ask for the next.
+fn release_frame(
+    state: &mut impl ScreencopyHandler,
+    toplevel_id: u32,
+    frame: &ExtImageCopyCaptureFrameV1,
+) {
+    let frames = &mut state.screencopy_state_mut().frames;
+    if frames.get(&toplevel_id) == Some(frame) {
+        frames.remove(&toplevel_id);
+    }
+    frame.destroy();
 }
 
 /// Read pixels from the back buffer (just captured), swap, and emit the event.
@@ -719,8 +741,6 @@ fn read_frame_pixels(state: &mut impl ScreencopyHandler, toplevel_id: u32) {
     let Some(swap) = sc.swapchains.get_mut(&toplevel_id) else {
         return;
     };
-
-    swap.in_flight = None;
 
     let back = &mut swap.buffers[swap.back];
     let src_w = back.width;
@@ -944,17 +964,15 @@ where
             ext_image_copy_capture_session_v1::Event::Done => {
                 log::debug!("Screencopy constraints done toplevel={}", tid);
                 // Constraints change while the session is live when the window
-                // resizes; buffers that no longer match fail every later frame.
-                if swapchain_is_stale(state, tid) {
-                    state.screencopy_state_mut().swapchains.remove(&tid);
-                }
-                if !state.screencopy_state().swapchains.contains_key(&tid) {
-                    create_swapchain(state, tid, qh);
-                }
+                // resizes. A frame still out keeps its buffers until it fails
+                // or lands; the next one is asked for at the new size.
                 capture_frame(state, tid, qh);
             }
             ext_image_copy_capture_session_v1::Event::Stopped => {
                 log::debug!("Screencopy session stopped toplevel={}", tid);
+                if let Some(frame) = state.screencopy_state_mut().frames.remove(&tid) {
+                    frame.destroy();
+                }
                 state.screencopy_state_mut().sessions.remove(&tid);
                 state.screencopy_state_mut().constraints.remove(&tid);
                 state.screencopy_state_mut().swapchains.remove(&tid);
@@ -968,7 +986,11 @@ where
 /// ext_image_copy_capture_frame_v1 — ready / failed
 impl<D> Dispatch<ExtImageCopyCaptureFrameV1, CaptureFrameData, D> for ()
 where
-    D: ScreencopyHandler + Dispatch<ExtImageCopyCaptureFrameV1, CaptureFrameData> + 'static,
+    D: ScreencopyHandler
+        + Dispatch<ExtImageCopyCaptureFrameV1, CaptureFrameData>
+        + Dispatch<WlBuffer, BufferData>
+        + Dispatch<WlShmPool, ShmPoolData>
+        + 'static,
 {
     fn event(
         state: &mut D,
@@ -987,15 +1009,13 @@ where
             }
             ext_image_copy_capture_frame_v1::Event::Ready => {
                 log::debug!("Screencopy frame ready toplevel={}", tid);
-                let sc = state.screencopy_state_mut();
+                release_frame(state, tid, proxy);
+                let sc = state.screencopy_state();
                 let changed = sc.swapchains.get(&tid).is_some_and(|swap| swap.damaged);
                 // A desktop answered unchanged has nothing new to read.
                 if changed || !sc.is_workspace(tid) {
                     read_frame_pixels(state, tid);
-                } else if let Some(swap) = sc.swapchains.get_mut(&tid) {
-                    swap.in_flight = None;
                 }
-                proxy.destroy();
                 #[cfg(feature = "workspaces")]
                 if state.screencopy_state().is_live(tid) {
                     let sc = state.screencopy_state_mut();
@@ -1045,19 +1065,22 @@ where
                     _ => "unrecognized".to_string(),
                 };
                 log::warn!("Screencopy frame failed toplevel={}: {}", tid, reason_str);
-                // Only release the slot if this is still the pending frame; a
-                // constraints change may already have issued a replacement.
-                let failed_frame = proxy.id().protocol_id();
-                if let Some(swap) = state.screencopy_state_mut().swapchains.get_mut(&tid)
-                    && swap.in_flight == Some(failed_frame)
-                {
-                    swap.in_flight = None;
+                // A frame failed for buffers of the old size is asked again at
+                // the new one; only constraints that did change are worth it.
+                let retry = matches!(
+                    reason,
+                    WEnum::Value(ext_image_copy_capture_frame_v1::FailureReason::BufferConstraints)
+                ) && swapchain_is_stale(state, tid);
+                release_frame(state, tid, proxy);
+                if retry {
+                    capture_frame(state, tid, qh);
                 }
-                state.screencopy_event(ScreencopyEvent::Failed {
-                    toplevel_id: tid,
-                    reason: reason_str,
-                });
-                proxy.destroy();
+                if !state.screencopy_state().frames.contains_key(&tid) {
+                    state.screencopy_event(ScreencopyEvent::Failed {
+                        toplevel_id: tid,
+                        reason: reason_str,
+                    });
+                }
             }
             _ => {}
         }
@@ -1146,3 +1169,6 @@ mod tests {
         assert!(!constraints(0, 0, None).matches(0, 0, wl_shm::Format::Abgr8888));
     }
 }
+
+#[cfg(test)]
+mod resize_tests;
