@@ -4261,6 +4261,9 @@ fn apply_transition_to_controller(
         LayerTransition::Notification => role(ProtoTransition::Notification),
         LayerTransition::ContextMenu => role(ProtoTransition::ContextMenu),
         LayerTransition::Modal => role(ProtoTransition::Modal),
+        // Before version 8 a card moves as the panel it rises from.
+        LayerTransition::Card if controller.version() >= 8 => ProtoTransition::Card,
+        LayerTransition::Card => role(ProtoTransition::Panel),
     };
     controller.set_transition(proto);
     log::debug!(
@@ -7939,7 +7942,7 @@ impl<T: 'static> WindowState<T> {
         self.layer_surface_visibility_manager = globals
             .bind::<layer_surface_visibility::zcosmic_layer_surface_visibility_manager_v1::ZcosmicLayerSurfaceVisibilityManagerV1, _, _>(
                 &qh,
-                1..=7,
+                1..=8,
                 layer_surface_visibility::LayerSurfaceVisibilityManagerData,
             )
             .ok();
@@ -9933,6 +9936,9 @@ mod start_hidden_tests;
 
 #[cfg(test)]
 mod popup_fade_tests;
+
+#[cfg(test)]
+mod card_transition_tests;
 
 #[cfg(test)]
 mod tooltip_tests;
