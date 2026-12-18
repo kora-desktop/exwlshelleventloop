@@ -63,3 +63,7 @@ harness = false
 [[test]]
 name = "dnd_hover_read"
 harness = false
+
+[[test]]
+name = "dnd_target_choice"
+harness = false
