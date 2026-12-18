@@ -1117,8 +1117,14 @@ const URI_LIST_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_mil
 struct DndCurrent {
     /// The hovering offer (destroyed on leave, or after a completed drop).
     offer: WlDataOffer,
+    /// The enter's serial, which every `wl_data_offer.accept` names.
+    serial: u32,
     /// The surface the offer is over (for routing the drop to the right window).
     surface_id: Option<id::Id>,
+    /// The app took no action for this drag (`set_dnd_actions` with none), so
+    /// a drop is not read: the compositor cancels it and the source gets its
+    /// data back.
+    refused: bool,
     /// Whether the offer advertises [`URI_LIST_MIME`] (i.e. is droppable here).
     has_uri_list: bool,
     /// The action the compositor has settled on for this drag, from
@@ -1172,6 +1178,31 @@ impl DndCurrent {
 /// misbehave, it kills the process.
 fn may_finish(version: u32, action: DndAction) -> bool {
     version >= 3 && !action.is_empty()
+}
+
+/// The type the enter takes a drag as for the app: its file list, else the
+/// first type offered.
+fn default_dnd_mime(mimes: &[String]) -> Option<String> {
+    if mimes.iter().any(|m| m == URI_LIST_MIME) {
+        Some(URI_LIST_MIME.to_string())
+    } else {
+        mimes.first().cloned()
+    }
+}
+
+/// An app's `set_dnd_actions` bits as `wl_data_offer.set_actions` may carry
+/// them. The preferred action must be one action at most, and one of the
+/// actions: anything else is the `invalid_action` protocol error, which kills
+/// the process, so it falls back to none.
+fn dnd_actions(actions: u32, preferred: u32) -> (DndAction, DndAction) {
+    let actions = DndAction::from_bits_truncate(actions);
+    let preferred = DndAction::from_bits_truncate(preferred);
+    let preferred = if preferred.bits().count_ones() == 1 && actions.contains(preferred) {
+        preferred
+    } else {
+        DndAction::empty()
+    };
+    (actions, preferred)
 }
 
 /// Pre-serialized payload attached to a `wl_data_source` we start, so the
@@ -3118,6 +3149,56 @@ impl<T: 'static> WindowState<T> {
         let paths = parse_uri_list(&buf);
         log::info!(target: "kcopy_dnd", "read_selection_uri_list: {} bytes -> {} path(s)", buf.len(), paths.len());
         Some(paths)
+    }
+
+    /// Take the drag hovering us as `mime` instead of the type the enter took
+    /// for the app (a `text/uri-list`, else the first offered).
+    ///
+    /// `None` changes nothing. A drop root answers every motion no zone of
+    /// its own claimed with `None`, and layer-shell apps take drags in widgets
+    /// that never claim them, so honouring it would cancel drops they rely on.
+    /// An app refuses a drag with [`Self::set_dnd_actions`] and no actions,
+    /// and a type taken after that changes nothing until it takes an action.
+    pub fn accept_dnd_mime_type(&mut self, mime: Option<String>) {
+        let Some(mime) = mime else {
+            return;
+        };
+        let Some(dnd) = self.dnd_current.as_ref().filter(|dnd| !dnd.refused) else {
+            return;
+        };
+        log::debug!(target: "kcopy_dnd", "accept_dnd_mime_type({mime})");
+        dnd.offer.accept(dnd.serial, Some(mime));
+    }
+
+    /// The actions the app takes the drag hovering us with, and the one it
+    /// prefers: `wl_data_device_manager.dnd_action` bits (copy 1, move 2, ask 4).
+    ///
+    /// The enter offers copy alone until the app says otherwise. No actions
+    /// refuses the drag: the compositor cancels its drop, the source gets
+    /// what it dragged back, and the app sees the drag leave. The action the
+    /// compositor settles on arrives as a `DndSelectedAction`.
+    pub fn set_dnd_actions(&mut self, actions: u32, preferred: u32) {
+        let Some(dnd) = self.dnd_current.as_mut() else {
+            return;
+        };
+        let (actions, preferred) = dnd_actions(actions, preferred);
+        log::debug!(target: "kcopy_dnd", "set_dnd_actions({actions:?}, {preferred:?})");
+        let was_refused = dnd.refused;
+        dnd.refused = actions.is_empty();
+        if dnd.refused {
+            // Below version 3 a refusal is a refused type.
+            dnd.offer.accept(dnd.serial, None);
+        } else if was_refused {
+            let mimes = self
+                .dnd_offer_mimes
+                .get(&dnd.offer.id())
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            dnd.offer.accept(dnd.serial, default_dnd_mime(mimes));
+        }
+        if dnd.offer.version() >= 3 {
+            dnd.offer.set_actions(actions, preferred);
+        }
     }
 
     /// Read what the drag hovering us offers as `mime`, without waiting for the
@@ -5622,7 +5703,8 @@ impl<T: 'static> Dispatch<WlDataDevice, ()> for WindowState<T> {
             }
             // A drag entered one of our surfaces. Accept the file-list MIME (and
             // negotiate a copy action on v3+) so the compositor shows a "droppable"
-            // cursor and will later emit the drop.
+            // cursor and will later emit the drop. The app may answer the enter
+            // with its own choice: see `accept_dnd_mime_type` and `set_dnd_actions`.
             wl_data_device::Event::Enter {
                 serial,
                 surface,
@@ -5658,12 +5740,7 @@ impl<T: 'static> Dispatch<WlDataDevice, ()> for WindowState<T> {
                     );
                     // Accept a MIME + negotiate copy/move so the compositor shows a
                     // "droppable" cursor. Prefer uri-list, else the first offered.
-                    let accept_mime = if has_uri_list {
-                        Some(URI_LIST_MIME.to_string())
-                    } else {
-                        mimes.first().cloned()
-                    };
-                    offer.accept(serial, accept_mime);
+                    offer.accept(serial, default_dnd_mime(&mimes));
                     if offer.version() >= 3 {
                         offer.set_actions(DndAction::Copy, DndAction::Copy);
                     }
@@ -5677,7 +5754,9 @@ impl<T: 'static> Dispatch<WlDataDevice, ()> for WindowState<T> {
                     ));
                     state.dnd_current = Some(DndCurrent {
                         offer,
+                        serial,
                         surface_id,
+                        refused: false,
                         has_uri_list,
                         // Nothing negotiated yet. The compositor answers the
                         // `set_actions` above with an `action` event of its own,
@@ -5716,6 +5795,16 @@ impl<T: 'static> Dispatch<WlDataDevice, ()> for WindowState<T> {
                 if let Some(dnd) = state.dnd_current.take() {
                     state.end_dnd_reads(&dnd);
                     let surface_id = dnd.surface_id;
+                    // The app refused the drag, and a compositor that drops it here
+                    // anyway gets it back unread and unfinished: to the app it left.
+                    if dnd.refused {
+                        state
+                            .message
+                            .push((surface_id, DispatchMessageInner::DndLeft));
+                        state.dnd_offer_mimes.remove(&dnd.offer.id());
+                        dnd.offer.destroy();
+                        return;
+                    }
                     // Notify the drop happened (position-flow consumers track the
                     // last DndMotion); the uri-list auto-read below stays for
                     // back-compat FileDropped consumers.
@@ -5851,8 +5940,9 @@ impl<T> Dispatch<WlDataOffer, ()> for WindowState<T> {
                 }
             }
             // The compositor's answer to our `set_actions`, re-sent whenever the
-            // negotiated action changes. Recorded rather than acted on: the only
-            // thing it decides here is whether `finish` is legal at drop time.
+            // negotiated action changes. It decides whether `finish` is legal at
+            // drop time, and the app hears it: a copy and a move are different
+            // drops.
             wl_data_offer::Event::Action { dnd_action } => {
                 let action = match dnd_action {
                     WEnum::Value(action) => action,
@@ -5863,6 +5953,11 @@ impl<T> Dispatch<WlDataOffer, ()> for WindowState<T> {
                     && dnd.offer.id() == offer.id()
                 {
                     dnd.action = action;
+                    let surface = dnd.surface_id;
+                    state.message.push((
+                        surface,
+                        DispatchMessageInner::DndSelectedAction(action.bits()),
+                    ));
                 }
             }
             _ => {}
@@ -9957,7 +10052,7 @@ mod activation_token_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{DndAction, may_finish};
+    use super::{DndAction, default_dnd_mime, dnd_actions, may_finish};
 
     /// The ordinary incoming file drop: a v3 offer on which the compositor
     /// settled on Copy. Finishing tells the source we took the data.
@@ -9985,5 +10080,42 @@ mod tests {
     fn finish_does_not_exist_before_version_3() {
         assert!(!may_finish(1, DndAction::Copy));
         assert!(!may_finish(2, DndAction::Copy));
+    }
+
+    /// An app's actions pass through, with the one it prefers.
+    #[test]
+    fn an_apps_actions_pass_through() {
+        let copy_move = (DndAction::Copy | DndAction::Move).bits();
+        assert_eq!(
+            dnd_actions(copy_move, DndAction::Move.bits()),
+            (DndAction::Copy | DndAction::Move, DndAction::Move)
+        );
+        assert_eq!(dnd_actions(0, 0), (DndAction::empty(), DndAction::empty()));
+    }
+
+    /// A preferred action of several, or one the app does not take, is the
+    /// `invalid_action` protocol error, so none is sent instead.
+    #[test]
+    fn a_preferred_action_is_one_the_app_takes() {
+        let copy_move = (DndAction::Copy | DndAction::Move).bits();
+        assert_eq!(dnd_actions(copy_move, copy_move).1, DndAction::empty());
+        assert_eq!(
+            dnd_actions(DndAction::Copy.bits(), DndAction::Move.bits()).1,
+            DndAction::empty()
+        );
+    }
+
+    #[test]
+    fn a_drag_is_taken_as_its_file_list_else_its_first_type() {
+        let mimes = |m: &[&str]| m.iter().map(|m| (*m).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            default_dnd_mime(&mimes(&["text/plain", "text/uri-list"])).as_deref(),
+            Some("text/uri-list")
+        );
+        assert_eq!(
+            default_dnd_mime(&mimes(&["text/plain"])).as_deref(),
+            Some("text/plain")
+        );
+        assert_eq!(default_dnd_mime(&[]), None);
     }
 }

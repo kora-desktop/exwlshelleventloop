@@ -2970,12 +2970,17 @@ fn run_clipboard(
     }
 
     // Drag-and-drop requests issued by widgets through the shell: starting a
-    // drag, and reading what a drag hovering us offers before it is dropped
-    // (`shell.request_dnd_data`). The rest of the incoming side is handled in
-    // layershellev, so the other requests are no-ops here.
+    // drag, reading what a drag hovering us offers before it is dropped
+    // (`shell.request_dnd_data`), and the type and actions it is taken with.
+    // The rest of the incoming side is handled in layershellev, so the other
+    // requests are no-ops here.
     for request in requests.dnd_requests {
         if let iced_core::dnd::Request::RequestData { mime_type } = request {
             ev.request_dnd_data(mime_type);
+        } else if let iced_core::dnd::Request::AcceptMimeType(mime_type) = request {
+            ev.accept_dnd_mime_type(mime_type);
+        } else if let iced_core::dnd::Request::SetActions { actions, preferred } = request {
+            ev.set_dnd_actions(actions.bits(), preferred.bits());
         } else if let iced_core::dnd::Request::StartDrag {
             mime_types,
             actions,
