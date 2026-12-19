@@ -23,7 +23,7 @@ use iced_core::{
     surface_visibility as iced_surface_visibility, theme,
     window::{Event as IcedWindowEvent, Id as IcedId, RedrawRequest},
 };
-use iced_core::{Size, mouse, mouse::Cursor, time::Instant};
+use iced_core::{Renderer as _, Size, mouse, mouse::Cursor, time::Instant};
 use iced_futures::{Executor, Runtime};
 use iced_graphics::{Compositor, Shell, compositor};
 use iced_program::Instance;
@@ -659,6 +659,7 @@ where
             {
                 let layout_span = iced_debug::layout(iced_id);
                 window.state.update_view_port(width, height, scale_float);
+                window.renderer.hint(window.state.viewport().scale_factor());
                 let logical_size = window.state.viewport().logical_size();
                 // A stale window is rebuilt at the new size, which lays it out
                 // already — relayout only what was live and still sized to the old
@@ -707,6 +708,10 @@ where
                 window.state.viewport().logical_size(),
                 window.state.viewport().scale_factor()
             );
+
+            // Without the hint, `Renderer::scale_factor` stays `None`, and what draws at the
+            // screen's pixels cannot tell how many there are.
+            window.renderer.hint(window.state.viewport().scale_factor());
 
             // Popup is now in window_manager; remove from pending tracking
             self.pending_popups.remove(&iced_id);
@@ -898,6 +903,7 @@ where
                     measured_height,
                     layer_shell_window.scale_float(),
                 );
+                window.renderer.hint(window.state.viewport().scale_factor());
                 ui = ui.relayout(window.state.viewport().logical_size(), &mut window.renderer);
 
                 // update_view_port just changed the viewport's physical size, but the
