@@ -1252,6 +1252,10 @@ where
                 if !skip_present && self.first_framed.insert(iced_id) {
                     crate::event::send_first_frame_event(iced_id);
                 }
+
+                // The frame is on screen: a watch on the door looks whether it moved.
+                #[cfg(all(feature = "automation", target_os = "linux"))]
+                iced_automation::presented();
             }
             Err(error) => {
                 // The frame was dropped. On running out of memory the renderer
@@ -1314,6 +1318,9 @@ where
         self.first_framed.remove(&iced_id);
         self.window_manager.remove(iced_id);
         self.user_interfaces.remove(&iced_id);
+        // A watch on the door looks again: what it follows may have gone.
+        #[cfg(all(feature = "automation", target_os = "linux"))]
+        iced_automation::presented();
         self.runtime
             .broadcast(iced_futures::subscription::Event::Interaction {
                 window: iced_id,
@@ -1669,7 +1676,8 @@ where
 
     #[cfg(all(feature = "automation", target_os = "linux"))]
     fn serve_automation(&mut self, ev: &mut WindowState<IcedId>) {
-        use iced_automation::{Answer, Ask, Collector, Surface};
+        use crate::reexport::Anchor;
+        use iced_automation::{Answer, Ask, Collector, Layer as DoorLayer, Surface};
 
         if !iced_automation::is_open() {
             return;
@@ -1704,6 +1712,10 @@ where
             }
         }
 
+        // Hiding or showing a surface draws nothing new, but a watch looks again.
+        if self.door.hidden != hidden {
+            iced_automation::presented();
+        }
         self.door.hidden.clone_from(&hidden);
         let is_hidden = |id: layershellev::id::Id| hidden.contains(&id);
 
@@ -1784,6 +1796,33 @@ where
             .find(|(_, window)| !is_hidden(window.id))
             .map(|(iced_id, _)| iced_id);
 
+        // Where each surface sits: a layer surface on its output, a popup on its parent.
+        enum Placed {
+            Layer(Anchor, (i32, i32, i32, i32)),
+            Popup(iced_core::window::Id, Option<(i32, i32)>),
+        }
+
+        let units: Vec<_> = self
+            .window_manager
+            .iter_mut()
+            .map(|(iced_id, window)| (iced_id, window.id))
+            .collect();
+        let placed: std::collections::HashMap<iced_core::window::Id, Placed> = units
+            .into_iter()
+            .filter_map(|(iced_id, unit_id)| {
+                let unit = ev.get_unit_with_id(unit_id)?;
+
+                if let Some((anchor, margin)) = unit.layer_place() {
+                    return Some((iced_id, Placed::Layer(anchor, margin)));
+                }
+
+                let (parent, offset) = unit.popup_parent()?;
+                let (parent, _) = self.window_manager.get_alias(parent)?;
+
+                Some((iced_id, Placed::Popup(parent, offset)))
+            })
+            .collect();
+
         let window_manager = &mut self.window_manager;
         let user_interfaces = &mut self.user_interfaces;
         let iced_events = &mut self.iced_events;
@@ -1796,13 +1835,33 @@ where
                     .iter_mut()
                     .filter(|(_, window)| !is_hidden(window.id))
                     .map(|(iced_id, window)| {
-                        Surface::new(
+                        let surface = Surface::new(
                             iced_id,
                             is_popup(window.id),
                             window.state.viewport().logical_size(),
                             window.state.viewport().scale_factor(),
                             focused == Some(iced_id),
-                        )
+                        );
+
+                        match placed.get(&iced_id) {
+                            Some(Placed::Layer(anchor, (top, right, bottom, left))) => {
+                                let edge = |edge: Anchor, margin: i32| {
+                                    anchor.contains(edge).then_some(margin)
+                                };
+                                let mut layer = DoorLayer::new();
+                                layer.top = edge(Anchor::Top, *top);
+                                layer.right = edge(Anchor::Right, *right);
+                                layer.bottom = edge(Anchor::Bottom, *bottom);
+                                layer.left = edge(Anchor::Left, *left);
+
+                                surface.layer(layer)
+                            }
+                            Some(Placed::Popup(parent, offset)) => surface.parent(
+                                *parent,
+                                offset.map(|(x, y)| iced_core::Vector::new(x as f32, y as f32)),
+                            ),
+                            None => surface,
+                        }
                     })
                     .collect(),
             ),
