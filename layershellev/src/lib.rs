@@ -515,6 +515,8 @@ impl<T> WindowStateUnitBuilder<T> {
                 initial_refresh_sent: false,
                 unanswered_sizes: std::sync::atomic::AtomicU32::new(0),
                 popup_placement: None,
+                popup_offset: None,
+                layer_place: std::cell::Cell::new((Anchor::empty(), (0, 0, 0, 0))),
                 fade_close: None,
                 // Unknown why it is 120
                 scale: 120,
@@ -565,6 +567,13 @@ impl<T> WindowStateUnitBuilder<T> {
 
     fn popup_placement(mut self, placement: PopupPlacement) -> Self {
         self.inner.popup_placement = Some(placement);
+        self
+    }
+
+    fn layer_place(self, anchor: Anchor, margin: Option<(i32, i32, i32, i32)>) -> Self {
+        self.inner
+            .layer_place
+            .set((anchor, margin.unwrap_or((0, 0, 0, 0))));
         self
     }
 }
@@ -675,6 +684,10 @@ pub struct WindowStateUnit<T> {
     unanswered_sizes: std::sync::atomic::AtomicU32,
     /// A popup's placement, for resizing it.
     popup_placement: Option<PopupPlacement>,
+    /// Where the compositor put a popup, from its parent's origin.
+    popup_offset: Option<(i32, i32)>,
+    /// A layer surface's anchor and margins (top, right, bottom, left), as last set.
+    layer_place: std::cell::Cell<(Anchor, (i32, i32, i32, i32))>,
     /// When a popup fading out on hide is destroyed. Nothing is drawn meanwhile: the
     /// compositor fades the last frame committed.
     fade_close: Option<Instant>,
@@ -688,6 +701,20 @@ impl<T> WindowStateUnit<T> {
     /// Whether this surface is an xdg popup.
     pub fn is_popup(&self) -> bool {
         self.shell.is_popup()
+    }
+
+    /// A layer surface's anchor and margins (top, right, bottom, left), as last set; `None`
+    /// for any other surface.
+    pub fn layer_place(&self) -> Option<(Anchor, (i32, i32, i32, i32))> {
+        matches!(self.shell, Shell::LayerShell(_)).then(|| self.layer_place.get())
+    }
+
+    /// A popup's parent, and where the compositor put the popup from the parent's origin
+    /// once it has said; `None` for any other surface.
+    pub fn popup_parent(&self) -> Option<(id::Id, Option<(i32, i32)>)> {
+        self.popup_placement
+            .as_ref()
+            .map(|placement| (placement.parent, self.popup_offset))
     }
 }
 
@@ -877,6 +904,7 @@ impl<T> WindowStateUnit<T> {
     /// set the anchor of the current unit. please take the simple.rs as reference
     pub fn set_anchor(&self, anchor: Anchor) {
         if let Shell::LayerShell(layer_shell) = &self.shell {
+            self.layer_place.set((anchor, self.layer_place.get().1));
             layer_shell.set_anchor(anchor);
             self.wl_surface.commit();
         }
@@ -885,6 +913,8 @@ impl<T> WindowStateUnit<T> {
     /// you can reset the margin which bind to the surface
     pub fn set_margin(&self, (top, right, bottom, left): (i32, i32, i32, i32)) {
         if let Shell::LayerShell(layer_shell) = &self.shell {
+            self.layer_place
+                .set((self.layer_place.get().0, (top, right, bottom, left)));
             layer_shell.set_margin(top, right, bottom, left);
             self.wl_surface.commit();
         }
@@ -902,6 +932,7 @@ impl<T> WindowStateUnit<T> {
     /// When you want to change layer from LEFT|RIGHT|BOTTOM to TOP|LEFT|BOTTOM, use it
     pub fn set_anchor_with_size(&self, anchor: Anchor, (width, height): (u32, u32)) {
         if let Shell::LayerShell(layer_shell) = &self.shell {
+            self.layer_place.set((anchor, self.layer_place.get().1));
             layer_shell.set_anchor(anchor);
             layer_shell.set_size(width, height);
             self.wl_surface.commit();
@@ -6149,6 +6180,7 @@ impl<T> Dispatch<xdg_popup::XdgPopup, ()> for WindowState<T> {
                     "xdg_popup configure: width={width}, height={height}, x={x}, y={y}, unit_index={unit_index}"
                 );
                 state.units[unit_index].size = (width as u32, height as u32);
+                state.units[unit_index].popup_offset = Some((x, y));
 
                 // Set the viewport destination so the compositor knows the
                 // logical size of the popup surface.  Without this, a buffer
@@ -8415,6 +8447,7 @@ impl<T: 'static> WindowState<T> {
                     wl_surface,
                     Shell::LayerShell(layer),
                 )
+                .layer_place(self.anchor, self.margin)
                 .viewport(viewport)
                 .zxdgoutput(binded_xdginfo)
                 .fractional_scale(fractional_scale)
@@ -8493,6 +8526,7 @@ impl<T: 'static> WindowState<T> {
                         wl_surface,
                         Shell::LayerShell(layer),
                     )
+                    .layer_place(self.anchor, self.margin)
                     .viewport(viewport)
                     .zxdgoutput(Some(ZxdgOutputInfo::new(zxdgoutput)))
                     .fractional_scale(fractional_scale)
@@ -8904,6 +8938,7 @@ impl<T: 'static> WindowState<T> {
                                         wl_surface,
                                         Shell::LayerShell(layer),
                                     )
+                                    .layer_place(window_state.anchor, window_state.margin)
                                     .viewport(viewport)
                                     .zxdgoutput(zxdgoutput)
                                     .fractional_scale(fractional_scale)
@@ -9203,6 +9238,7 @@ impl<T: 'static> WindowState<T> {
                                             wl_surface,
                                             Shell::LayerShell(layer),
                                         )
+                                        .layer_place(anchor, margin)
                                         .viewport(viewport)
                                         .fractional_scale(fractional_scale)
                                         .wl_output(output)
