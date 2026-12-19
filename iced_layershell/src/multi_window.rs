@@ -2032,10 +2032,18 @@ where
             LayershellCustomAction::AnchorChange(anchor) => {
                 ref_layer_shell_window!(ev, iced_id, layer_shell_id, layer_shell_window);
                 layer_shell_window.set_anchor(anchor);
+                // The surface moved on its output without drawing: a watch on
+                // the door looks again.
+                #[cfg(all(feature = "automation", target_os = "linux"))]
+                iced_automation::presented();
             }
             LayershellCustomAction::AnchorSizeChange(anchor, size) => {
                 ref_layer_shell_window!(ev, iced_id, layer_shell_id, layer_shell_window);
                 layer_shell_window.set_anchor_with_size(anchor, size);
+                // The surface moved on its output without drawing: a watch on
+                // the door looks again.
+                #[cfg(all(feature = "automation", target_os = "linux"))]
+                iced_automation::presented();
             }
             LayershellCustomAction::LayerChange(layer) => {
                 ref_layer_shell_window!(ev, iced_id, layer_shell_id, layer_shell_window);
@@ -2044,6 +2052,10 @@ where
             LayershellCustomAction::MarginChange(margin) => {
                 ref_layer_shell_window!(ev, iced_id, layer_shell_id, layer_shell_window);
                 layer_shell_window.set_margin(margin);
+                // The surface moved on its output without drawing: a watch on
+                // the door looks again.
+                #[cfg(all(feature = "automation", target_os = "linux"))]
+                iced_automation::presented();
             }
             LayershellCustomAction::SizeChange((width, height)) => {
                 ref_layer_shell_window!(ev, iced_id, layer_shell_id, layer_shell_window);
