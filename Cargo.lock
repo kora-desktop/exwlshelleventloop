@@ -21,7 +21,7 @@ checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 [[package]]
 name = "accesskit"
 version = "0.25.2"
-source = "git+https://github.com/kora-desktop/accesskit?rev=6852040552e08991e221491c07399b590c5fba89#6852040552e08991e221491c07399b590c5fba89"
+source = "git+https://github.com/kora-desktop/accesskit?rev=a68fae558b355dc959dd52055c63d22cb75fd861#a68fae558b355dc959dd52055c63d22cb75fd861"
 dependencies = [
  "uuid",
 ]
@@ -29,7 +29,7 @@ dependencies = [
 [[package]]
 name = "accesskit_android"
 version = "0.9.1"
-source = "git+https://github.com/kora-desktop/accesskit?rev=6852040552e08991e221491c07399b590c5fba89#6852040552e08991e221491c07399b590c5fba89"
+source = "git+https://github.com/kora-desktop/accesskit?rev=a68fae558b355dc959dd52055c63d22cb75fd861#a68fae558b355dc959dd52055c63d22cb75fd861"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -40,7 +40,7 @@ dependencies = [
 [[package]]
 name = "accesskit_atspi_common"
 version = "0.21.1"
-source = "git+https://github.com/kora-desktop/accesskit?rev=6852040552e08991e221491c07399b590c5fba89#6852040552e08991e221491c07399b590c5fba89"
+source = "git+https://github.com/kora-desktop/accesskit?rev=a68fae558b355dc959dd52055c63d22cb75fd861#a68fae558b355dc959dd52055c63d22cb75fd861"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -53,7 +53,7 @@ dependencies = [
 [[package]]
 name = "accesskit_consumer"
 version = "0.39.2"
-source = "git+https://github.com/kora-desktop/accesskit?rev=6852040552e08991e221491c07399b590c5fba89#6852040552e08991e221491c07399b590c5fba89"
+source = "git+https://github.com/kora-desktop/accesskit?rev=a68fae558b355dc959dd52055c63d22cb75fd861#a68fae558b355dc959dd52055c63d22cb75fd861"
 dependencies = [
  "accesskit",
  "hashbrown 0.17.1",
@@ -62,10 +62,11 @@ dependencies = [
 [[package]]
 name = "accesskit_ios"
 version = "0.2.2"
-source = "git+https://github.com/kora-desktop/accesskit?rev=6852040552e08991e221491c07399b590c5fba89#6852040552e08991e221491c07399b590c5fba89"
+source = "git+https://github.com/kora-desktop/accesskit?rev=a68fae558b355dc959dd52055c63d22cb75fd861#a68fae558b355dc959dd52055c63d22cb75fd861"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
+ "block2 0.5.1",
  "hashbrown 0.17.1",
  "objc2 0.5.2",
  "objc2-foundation 0.2.2",
@@ -75,7 +76,7 @@ dependencies = [
 [[package]]
 name = "accesskit_unix"
 version = "0.24.1"
-source = "git+https://github.com/kora-desktop/accesskit?rev=6852040552e08991e221491c07399b590c5fba89#6852040552e08991e221491c07399b590c5fba89"
+source = "git+https://github.com/kora-desktop/accesskit?rev=a68fae558b355dc959dd52055c63d22cb75fd861#a68fae558b355dc959dd52055c63d22cb75fd861"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
@@ -933,7 +934,7 @@ dependencies = [
 [[package]]
 name = "cosmic-text"
 version = "0.18.0"
-source = "git+https://github.com/kora-desktop/cosmic-text.git?rev=eca131915004e810377c90a3980558fb96c827ab#eca131915004e810377c90a3980558fb96c827ab"
+source = "git+https://github.com/kora-desktop/cosmic-text.git?rev=23229737e3501e7a9d9f1f100250ecffafd404f3#23229737e3501e7a9d9f1f100250ecffafd404f3"
 dependencies = [
  "bitflags 2.13.1",
  "font-types 0.11.3",
@@ -1039,7 +1040,7 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 [[package]]
 name = "cryoglyph"
 version = "0.1.0"
-source = "git+https://github.com/kora-desktop/cryoglyph.git?rev=ac94de7fb61f98d7b37e9d525d15ba840e1100de#ac94de7fb61f98d7b37e9d525d15ba840e1100de"
+source = "git+https://github.com/kora-desktop/cryoglyph.git?rev=680539b3004dca18836ba517bdafbedfbd0fda3e#680539b3004dca18836ba517bdafbedfbd0fda3e"
 dependencies = [
  "bincode",
  "cosmic-text",
@@ -1149,7 +1150,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 [[package]]
 name = "dpi"
 version = "0.1.1"
-source = "git+https://github.com/kora-desktop/winit.git?rev=3a12b5561dcade3e6fd49217c7e398161c740f85#3a12b5561dcade3e6fd49217c7e398161c740f85"
+source = "git+https://github.com/kora-desktop/winit.git?rev=1f3f6d23f67a529692c6fab31fa26a472a1045ae#1f3f6d23f67a529692c6fab31fa26a472a1045ae"
 
 [[package]]
 name = "dtor"
@@ -1853,7 +1854,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 [[package]]
 name = "iced"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#1c5b80f3d2ef5b94f98fcd5a5acaf9f248a0a6b0"
+source = "git+https://github.com/kora-desktop/iced.git#bf1a1ad0984f3afc0ac114035ca8c639c76bb075"
 dependencies = [
  "iced_core",
  "iced_debug",
@@ -1870,7 +1871,7 @@ dependencies = [
 [[package]]
 name = "iced_accessibility"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#1c5b80f3d2ef5b94f98fcd5a5acaf9f248a0a6b0"
+source = "git+https://github.com/kora-desktop/iced.git#bf1a1ad0984f3afc0ac114035ca8c639c76bb075"
 dependencies = [
  "accesskit",
  "accesskit_android",
@@ -1885,7 +1886,7 @@ dependencies = [
 [[package]]
 name = "iced_automation"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#1c5b80f3d2ef5b94f98fcd5a5acaf9f248a0a6b0"
+source = "git+https://github.com/kora-desktop/iced.git#bf1a1ad0984f3afc0ac114035ca8c639c76bb075"
 dependencies = [
  "iced_core",
  "libc",
@@ -1896,7 +1897,7 @@ dependencies = [
 [[package]]
 name = "iced_beacon"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#1c5b80f3d2ef5b94f98fcd5a5acaf9f248a0a6b0"
+source = "git+https://github.com/kora-desktop/iced.git#bf1a1ad0984f3afc0ac114035ca8c639c76bb075"
 dependencies = [
  "bincode",
  "futures",
@@ -1911,7 +1912,7 @@ dependencies = [
 [[package]]
 name = "iced_core"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#1c5b80f3d2ef5b94f98fcd5a5acaf9f248a0a6b0"
+source = "git+https://github.com/kora-desktop/iced.git#bf1a1ad0984f3afc0ac114035ca8c639c76bb075"
 dependencies = [
  "bitflags 2.13.1",
  "bytes",
@@ -1929,7 +1930,7 @@ dependencies = [
 [[package]]
 name = "iced_debug"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#1c5b80f3d2ef5b94f98fcd5a5acaf9f248a0a6b0"
+source = "git+https://github.com/kora-desktop/iced.git#bf1a1ad0984f3afc0ac114035ca8c639c76bb075"
 dependencies = [
  "cc",
  "iced_beacon",
@@ -1941,7 +1942,7 @@ dependencies = [
 [[package]]
 name = "iced_devtools"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#1c5b80f3d2ef5b94f98fcd5a5acaf9f248a0a6b0"
+source = "git+https://github.com/kora-desktop/iced.git#bf1a1ad0984f3afc0ac114035ca8c639c76bb075"
 dependencies = [
  "iced_debug",
  "iced_program",
@@ -1963,7 +1964,7 @@ dependencies = [
 [[package]]
 name = "iced_futures"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#1c5b80f3d2ef5b94f98fcd5a5acaf9f248a0a6b0"
+source = "git+https://github.com/kora-desktop/iced.git#bf1a1ad0984f3afc0ac114035ca8c639c76bb075"
 dependencies = [
  "futures",
  "iced_core",
@@ -1977,7 +1978,7 @@ dependencies = [
 [[package]]
 name = "iced_graphics"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#1c5b80f3d2ef5b94f98fcd5a5acaf9f248a0a6b0"
+source = "git+https://github.com/kora-desktop/iced.git#bf1a1ad0984f3afc0ac114035ca8c639c76bb075"
 dependencies = [
  "bitflags 2.13.1",
  "bytemuck",
@@ -2043,7 +2044,7 @@ dependencies = [
 [[package]]
 name = "iced_program"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#1c5b80f3d2ef5b94f98fcd5a5acaf9f248a0a6b0"
+source = "git+https://github.com/kora-desktop/iced.git#bf1a1ad0984f3afc0ac114035ca8c639c76bb075"
 dependencies = [
  "iced_graphics",
  "iced_runtime",
@@ -2052,7 +2053,7 @@ dependencies = [
 [[package]]
 name = "iced_renderer"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#1c5b80f3d2ef5b94f98fcd5a5acaf9f248a0a6b0"
+source = "git+https://github.com/kora-desktop/iced.git#bf1a1ad0984f3afc0ac114035ca8c639c76bb075"
 dependencies = [
  "iced_graphics",
  "iced_tiny_skia",
@@ -2064,7 +2065,7 @@ dependencies = [
 [[package]]
 name = "iced_runtime"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#1c5b80f3d2ef5b94f98fcd5a5acaf9f248a0a6b0"
+source = "git+https://github.com/kora-desktop/iced.git#bf1a1ad0984f3afc0ac114035ca8c639c76bb075"
 dependencies = [
  "bytes",
  "iced_core",
@@ -2112,7 +2113,7 @@ dependencies = [
 [[package]]
 name = "iced_tiny_skia"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#1c5b80f3d2ef5b94f98fcd5a5acaf9f248a0a6b0"
+source = "git+https://github.com/kora-desktop/iced.git#bf1a1ad0984f3afc0ac114035ca8c639c76bb075"
 dependencies = [
  "bytemuck",
  "cosmic-text",
@@ -2151,7 +2152,7 @@ dependencies = [
 [[package]]
 name = "iced_wgpu"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#1c5b80f3d2ef5b94f98fcd5a5acaf9f248a0a6b0"
+source = "git+https://github.com/kora-desktop/iced.git#bf1a1ad0984f3afc0ac114035ca8c639c76bb075"
 dependencies = [
  "as-raw-xcb-connection",
  "bincode",
@@ -2185,7 +2186,7 @@ dependencies = [
 [[package]]
 name = "iced_widget"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#1c5b80f3d2ef5b94f98fcd5a5acaf9f248a0a6b0"
+source = "git+https://github.com/kora-desktop/iced.git#bf1a1ad0984f3afc0ac114035ca8c639c76bb075"
 dependencies = [
  "iced_renderer",
  "log",
@@ -2198,7 +2199,7 @@ dependencies = [
 [[package]]
 name = "iced_winit"
 version = "0.15.0-dev"
-source = "git+https://github.com/kora-desktop/iced.git#1c5b80f3d2ef5b94f98fcd5a5acaf9f248a0a6b0"
+source = "git+https://github.com/kora-desktop/iced.git#bf1a1ad0984f3afc0ac114035ca8c639c76bb075"
 dependencies = [
  "arboard",
  "iced_debug",
@@ -6136,7 +6137,7 @@ checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/kora-desktop/winit.git?rev=3a12b5561dcade3e6fd49217c7e398161c740f85#3a12b5561dcade3e6fd49217c7e398161c740f85"
+source = "git+https://github.com/kora-desktop/winit.git?rev=1f3f6d23f67a529692c6fab31fa26a472a1045ae#1f3f6d23f67a529692c6fab31fa26a472a1045ae"
 dependencies = [
  "ahash",
  "android-activity",
