@@ -2715,6 +2715,8 @@ where
 
             for (_, window) in self.window_manager.iter_mut() {
                 window.state.synchronize(application);
+                // The application may have changed the scale it asks for.
+                window.renderer.hint(window.state.viewport().scale_factor());
             }
             iced_debug::theme_changed(|| {
                 self.window_manager
