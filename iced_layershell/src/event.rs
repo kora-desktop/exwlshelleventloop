@@ -8,38 +8,57 @@ use layershellev::reexport::wayland_client::{ButtonState, KeyState, WEnum, WlCom
 #[cfg(feature = "screencopy")]
 pub use layershellev::screencopy::{CapturedFrame, ScreencopyEvent};
 use layershellev::xkb_keyboard::KeyEvent as LayerShellKeyEvent;
-#[cfg(any(feature = "foreign-toplevel", feature = "screencopy"))]
 use std::sync::OnceLock;
-#[cfg(any(feature = "foreign-toplevel", feature = "screencopy"))]
-use std::sync::mpsc;
 
 use iced_core::keyboard::Modifiers as IcedModifiers;
+use iced_futures::futures::channel::mpsc;
+use iced_futures::futures::lock::Mutex;
+use iced_futures::futures::stream::{self, Stream, StreamExt};
+
+/// Carries events from the event loop to an app's subscription. The stream
+/// borrows the receiving end and gives it back when the subscription ends, so
+/// one that starts again gets the events. Those sent in between wait for it.
+struct Relay<T> {
+    sender: mpsc::UnboundedSender<T>,
+    receiver: Mutex<mpsc::UnboundedReceiver<T>>,
+}
+
+impl<T: Send + 'static> Relay<T> {
+    fn new() -> Self {
+        let (sender, receiver) = mpsc::unbounded();
+        Self {
+            sender,
+            receiver: Mutex::new(receiver),
+        }
+    }
+
+    fn send(&self, event: T) {
+        let _ = self.sender.unbounded_send(event);
+    }
+
+    fn events(&'static self) -> impl Stream<Item = T> + Send + 'static {
+        stream::once(self.receiver.lock()).flat_map(|receiver| {
+            stream::unfold(receiver, |mut receiver| async move {
+                let event = receiver.next().await?;
+                Some((event, receiver))
+            })
+        })
+    }
+}
 
 // Global channel for foreign toplevel events
 #[cfg(feature = "foreign-toplevel")]
-static FOREIGN_TOPLEVEL_CHANNEL: OnceLock<(
-    std::sync::Mutex<mpsc::Sender<ForeignToplevelEvent>>,
-    std::sync::Mutex<mpsc::Receiver<ForeignToplevelEvent>>,
-)> = OnceLock::new();
+static FOREIGN_TOPLEVEL_CHANNEL: OnceLock<Relay<ForeignToplevelEvent>> = OnceLock::new();
 
 #[cfg(feature = "foreign-toplevel")]
-fn get_foreign_toplevel_channel() -> &'static (
-    std::sync::Mutex<mpsc::Sender<ForeignToplevelEvent>>,
-    std::sync::Mutex<mpsc::Receiver<ForeignToplevelEvent>>,
-) {
-    FOREIGN_TOPLEVEL_CHANNEL.get_or_init(|| {
-        let (tx, rx) = mpsc::channel();
-        (std::sync::Mutex::new(tx), std::sync::Mutex::new(rx))
-    })
+fn get_foreign_toplevel_channel() -> &'static Relay<ForeignToplevelEvent> {
+    FOREIGN_TOPLEVEL_CHANNEL.get_or_init(Relay::new)
 }
 
 /// Send a foreign toplevel event (called by the event loop)
 #[cfg(feature = "foreign-toplevel")]
 pub(crate) fn send_foreign_toplevel_event(event: ForeignToplevelEvent) {
-    let (tx, _) = get_foreign_toplevel_channel();
-    if let Ok(tx) = tx.lock() {
-        let _ = tx.send(event);
-    }
+    get_foreign_toplevel_channel().send(event);
 }
 
 /// Subscription for foreign toplevel events
@@ -68,71 +87,23 @@ pub fn foreign_toplevel_subscription() -> iced_futures::Subscription<ForeignTopl
     struct ForeignToplevelSubscription;
 
     iced_futures::Subscription::run_with(ForeignToplevelSubscription, |_| {
-        iced_futures::stream::channel(
-            100,
-            |mut output: iced_futures::futures::channel::mpsc::Sender<ForeignToplevelEvent>| async move {
-                use iced_futures::futures::SinkExt;
-
-                // Bridge std::sync::mpsc → async channel via a dedicated thread.
-                // This replaces the old 16ms polling loop with blocking recv(),
-                // giving zero CPU usage when idle and instant delivery when events arrive.
-                let (async_tx, mut async_rx) =
-                    iced_futures::futures::channel::mpsc::channel::<ForeignToplevelEvent>(100);
-
-                std::thread::Builder::new()
-                    .name("toplevel-bridge".into())
-                    .spawn(move || {
-                        let (_, rx) = get_foreign_toplevel_channel();
-                        let rx = rx.lock().expect("foreign toplevel rx lock");
-                        loop {
-                            match rx.recv() {
-                                Ok(event) => {
-                                    if async_tx.clone().try_send(event).is_err() {
-                                        log::warn!(
-                                            "Foreign toplevel bridge: async channel full, dropping event"
-                                        );
-                                    }
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                    })
-                    .expect("spawn toplevel bridge thread");
-
-                use iced_futures::futures::StreamExt;
-                while let Some(event) = async_rx.next().await {
-                    let _ = output.send(event).await;
-                }
-            },
-        )
+        get_foreign_toplevel_channel().events()
     })
 }
 
 // Global channel for screencopy events
 #[cfg(feature = "screencopy")]
-static SCREENCOPY_CHANNEL: OnceLock<(
-    std::sync::Mutex<mpsc::Sender<ScreencopyEvent>>,
-    std::sync::Mutex<mpsc::Receiver<ScreencopyEvent>>,
-)> = OnceLock::new();
+static SCREENCOPY_CHANNEL: OnceLock<Relay<ScreencopyEvent>> = OnceLock::new();
 
 #[cfg(feature = "screencopy")]
-fn get_screencopy_channel() -> &'static (
-    std::sync::Mutex<mpsc::Sender<ScreencopyEvent>>,
-    std::sync::Mutex<mpsc::Receiver<ScreencopyEvent>>,
-) {
-    SCREENCOPY_CHANNEL.get_or_init(|| {
-        let (tx, rx) = mpsc::channel();
-        (std::sync::Mutex::new(tx), std::sync::Mutex::new(rx))
-    })
+fn get_screencopy_channel() -> &'static Relay<ScreencopyEvent> {
+    SCREENCOPY_CHANNEL.get_or_init(Relay::new)
 }
 
 /// Send a screencopy event (called by the event loop)
 #[cfg(feature = "screencopy")]
 pub(crate) fn send_screencopy_event(event: ScreencopyEvent) {
-    let (tx, _) = get_screencopy_channel();
-    if let Ok(tx) = tx.lock() {
-        let _ = tx.send(event);
-    }
+    get_screencopy_channel().send(event);
 }
 
 /// Subscription for screencopy events
@@ -145,75 +116,22 @@ pub fn screencopy_subscription() -> iced_futures::Subscription<ScreencopyEvent> 
     struct ScreencopySubscription;
 
     iced_futures::Subscription::run_with(ScreencopySubscription, |_| {
-        iced_futures::stream::channel(
-            100,
-            |mut output: iced_futures::futures::channel::mpsc::Sender<ScreencopyEvent>| async move {
-                use iced_futures::futures::SinkExt;
-
-                // Bridge std::sync::mpsc → async channel via a dedicated thread.
-                // This replaces the old 16ms polling loop with blocking recv(),
-                // giving zero-latency delivery of screencopy frames.
-                let (async_tx, mut async_rx) =
-                    iced_futures::futures::channel::mpsc::channel::<ScreencopyEvent>(100);
-
-                std::thread::Builder::new()
-                    .name("screencopy-bridge".into())
-                    .spawn(move || {
-                        let (_, rx) = get_screencopy_channel();
-                        let rx = rx.lock().expect("screencopy rx lock");
-                        loop {
-                            match rx.recv() {
-                                Ok(event) => {
-                                    // Use try_send to avoid blocking the bridge thread.
-                                    // If channel is full, drop the frame (better than stalling).
-                                    if async_tx.clone().try_send(event).is_err() {
-                                        log::warn!(
-                                            "Screencopy bridge: async channel full, dropping frame"
-                                        );
-                                    }
-                                }
-                                Err(_) => break, // Sender disconnected
-                            }
-                        }
-                    })
-                    .expect("spawn screencopy bridge thread");
-
-                use iced_futures::futures::StreamExt;
-                while let Some(event) = async_rx.next().await {
-                    let _ = output.send(event).await;
-                }
-            },
-        )
+        get_screencopy_channel().events()
     })
 }
-
-// A std::sync::mpsc channel with both ends wrapped in mutexes, stored in a
-// global OnceLock so the event loop (sender) and a subscription (receiver) can
-// reach it. Used by the output-info and usable-area channels below.
-type SharedChannel<T> = (
-    std::sync::Mutex<std::sync::mpsc::Sender<T>>,
-    std::sync::Mutex<std::sync::mpsc::Receiver<T>>,
-);
 
 // Global channel for output-info events (the logical size of the output a layer
 // surface is shown on). Mirrors the foreign-toplevel / screencopy channels, but
 // is always available (not feature-gated).
-static OUTPUT_INFO_CHANNEL: std::sync::OnceLock<SharedChannel<OutputInfoEvent>> =
-    std::sync::OnceLock::new();
+static OUTPUT_INFO_CHANNEL: OnceLock<Relay<OutputInfoEvent>> = OnceLock::new();
 
-fn get_output_info_channel() -> &'static SharedChannel<OutputInfoEvent> {
-    OUTPUT_INFO_CHANNEL.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        (std::sync::Mutex::new(tx), std::sync::Mutex::new(rx))
-    })
+fn get_output_info_channel() -> &'static Relay<OutputInfoEvent> {
+    OUTPUT_INFO_CHANNEL.get_or_init(Relay::new)
 }
 
 /// Send an output-info event (called by the event loop).
 pub(crate) fn send_output_info_event(event: OutputInfoEvent) {
-    let (tx, _) = get_output_info_channel();
-    if let Ok(tx) = tx.lock() {
-        let _ = tx.send(event);
-    }
+    get_output_info_channel().send(event);
 }
 
 /// Subscription for output-info events.
@@ -241,58 +159,21 @@ pub fn output_info_subscription() -> iced_futures::Subscription<OutputInfoEvent>
     struct OutputInfoSubscription;
 
     iced_futures::Subscription::run_with(OutputInfoSubscription, |_| {
-        iced_futures::stream::channel(
-            100,
-            |mut output: iced_futures::futures::channel::mpsc::Sender<OutputInfoEvent>| async move {
-                use iced_futures::futures::SinkExt;
-
-                // Bridge std::sync::mpsc → async channel via a dedicated thread,
-                // so idle costs nothing and events deliver instantly.
-                let (async_tx, mut async_rx) =
-                    iced_futures::futures::channel::mpsc::channel::<OutputInfoEvent>(100);
-
-                std::thread::Builder::new()
-                    .name("output-info-bridge".into())
-                    .spawn(move || {
-                        let (_, rx) = get_output_info_channel();
-                        let rx = rx.lock().expect("output info rx lock");
-                        while let Ok(event) = rx.recv() {
-                            if async_tx.clone().try_send(event).is_err() {
-                                log::warn!(
-                                    "Output info bridge: async channel full, dropping event"
-                                );
-                            }
-                        }
-                    })
-                    .expect("spawn output info bridge thread");
-
-                use iced_futures::futures::StreamExt;
-                while let Some(event) = async_rx.next().await {
-                    let _ = output.send(event).await;
-                }
-            },
-        )
+        get_output_info_channel().events()
     })
 }
 
 // Global channel for output-layout events (the logical geometry of every
 // output). Mirrors the output-info channel; always available.
-static OUTPUT_LAYOUT_CHANNEL: std::sync::OnceLock<SharedChannel<OutputLayoutEvent>> =
-    std::sync::OnceLock::new();
+static OUTPUT_LAYOUT_CHANNEL: OnceLock<Relay<OutputLayoutEvent>> = OnceLock::new();
 
-fn get_output_layout_channel() -> &'static SharedChannel<OutputLayoutEvent> {
-    OUTPUT_LAYOUT_CHANNEL.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        (std::sync::Mutex::new(tx), std::sync::Mutex::new(rx))
-    })
+fn get_output_layout_channel() -> &'static Relay<OutputLayoutEvent> {
+    OUTPUT_LAYOUT_CHANNEL.get_or_init(Relay::new)
 }
 
 /// Send an output-layout event (called by the event loop).
 pub(crate) fn send_output_layout_event(event: OutputLayoutEvent) {
-    let (tx, _) = get_output_layout_channel();
-    if let Ok(tx) = tx.lock() {
-        let _ = tx.send(event);
-    }
+    get_output_layout_channel().send(event);
 }
 
 /// Subscription for output-layout events: the logical geometry (name + global
@@ -303,52 +184,22 @@ pub fn output_layout_subscription() -> iced_futures::Subscription<OutputLayoutEv
     struct OutputLayoutSubscription;
 
     iced_futures::Subscription::run_with(OutputLayoutSubscription, |_| {
-        iced_futures::stream::channel(
-            100,
-            |mut output: iced_futures::futures::channel::mpsc::Sender<OutputLayoutEvent>| async move {
-                use iced_futures::futures::SinkExt;
-                let (async_tx, mut async_rx) =
-                    iced_futures::futures::channel::mpsc::channel::<OutputLayoutEvent>(100);
-                std::thread::Builder::new()
-                    .name("output-layout-bridge".into())
-                    .spawn(move || {
-                        let (_, rx) = get_output_layout_channel();
-                        let rx = rx.lock().expect("output layout rx lock");
-                        while let Ok(event) = rx.recv() {
-                            if async_tx.clone().try_send(event).is_err() {
-                                log::warn!("Output layout bridge: async channel full, dropping");
-                            }
-                        }
-                    })
-                    .expect("spawn output layout bridge thread");
-                use iced_futures::futures::StreamExt;
-                while let Some(event) = async_rx.next().await {
-                    let _ = output.send(event).await;
-                }
-            },
-        )
+        get_output_layout_channel().events()
     })
 }
 
 // Global channel for usable-area events (the non-exclusive area of the output a
 // layer surface is shown on — output size minus panels/docks). Mirrors the
 // output-info channel; always available (not feature-gated).
-static USABLE_AREA_CHANNEL: std::sync::OnceLock<SharedChannel<UsableAreaEvent>> =
-    std::sync::OnceLock::new();
+static USABLE_AREA_CHANNEL: OnceLock<Relay<UsableAreaEvent>> = OnceLock::new();
 
-fn get_usable_area_channel() -> &'static SharedChannel<UsableAreaEvent> {
-    USABLE_AREA_CHANNEL.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        (std::sync::Mutex::new(tx), std::sync::Mutex::new(rx))
-    })
+fn get_usable_area_channel() -> &'static Relay<UsableAreaEvent> {
+    USABLE_AREA_CHANNEL.get_or_init(Relay::new)
 }
 
 /// Send a usable-area event (called by the event loop).
 pub(crate) fn send_usable_area_event(event: UsableAreaEvent) {
-    let (tx, _) = get_usable_area_channel();
-    if let Ok(tx) = tx.lock() {
-        let _ = tx.send(event);
-    }
+    get_usable_area_channel().send(event);
 }
 
 /// Subscription for usable-area events.
@@ -379,52 +230,18 @@ pub fn usable_area_subscription() -> iced_futures::Subscription<UsableAreaEvent>
     struct UsableAreaSubscription;
 
     iced_futures::Subscription::run_with(UsableAreaSubscription, |_| {
-        iced_futures::stream::channel(
-            100,
-            |mut output: iced_futures::futures::channel::mpsc::Sender<UsableAreaEvent>| async move {
-                use iced_futures::futures::SinkExt;
-
-                // Bridge std::sync::mpsc → async channel via a dedicated thread,
-                // so idle costs nothing and events deliver instantly.
-                let (async_tx, mut async_rx) =
-                    iced_futures::futures::channel::mpsc::channel::<UsableAreaEvent>(100);
-
-                std::thread::Builder::new()
-                    .name("usable-area-bridge".into())
-                    .spawn(move || {
-                        let (_, rx) = get_usable_area_channel();
-                        let rx = rx.lock().expect("usable area rx lock");
-                        while let Ok(event) = rx.recv() {
-                            if async_tx.clone().try_send(event).is_err() {
-                                log::warn!(
-                                    "Usable area bridge: async channel full, dropping event"
-                                );
-                            }
-                        }
-                    })
-                    .expect("spawn usable area bridge thread");
-
-                use iced_futures::futures::StreamExt;
-                while let Some(event) = async_rx.next().await {
-                    let _ = output.send(event).await;
-                }
-            },
-        )
+        get_usable_area_channel().events()
     })
 }
 
 // Global channel for first-frame events. Sends only once an app has asked for
 // the subscription, so an app that never asks keeps nothing.
-static FIRST_FRAME_CHANNEL: std::sync::OnceLock<SharedChannel<iced_core::window::Id>> =
-    std::sync::OnceLock::new();
+static FIRST_FRAME_CHANNEL: OnceLock<Relay<iced_core::window::Id>> = OnceLock::new();
 static FIRST_FRAME_WANTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-fn get_first_frame_channel() -> &'static SharedChannel<iced_core::window::Id> {
-    FIRST_FRAME_CHANNEL.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        (std::sync::Mutex::new(tx), std::sync::Mutex::new(rx))
-    })
+fn get_first_frame_channel() -> &'static Relay<iced_core::window::Id> {
+    FIRST_FRAME_CHANNEL.get_or_init(Relay::new)
 }
 
 /// Send a first-frame event (called by the event loop).
@@ -432,10 +249,7 @@ pub(crate) fn send_first_frame_event(id: iced_core::window::Id) {
     if !FIRST_FRAME_WANTED.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
-    let (tx, _) = get_first_frame_channel();
-    if let Ok(tx) = tx.lock() {
-        let _ = tx.send(id);
-    }
+    get_first_frame_channel().send(id);
 }
 
 /// Subscription for first-frame events.
@@ -467,37 +281,7 @@ pub fn first_frame_subscription() -> iced_futures::Subscription<iced_core::windo
     // stream first runs waits in the channel rather than being dropped.
     FIRST_FRAME_WANTED.store(true, std::sync::atomic::Ordering::Relaxed);
     iced_futures::Subscription::run_with(FirstFrameSubscription, |_| {
-        iced_futures::stream::channel(
-            100,
-            |mut output: iced_futures::futures::channel::mpsc::Sender<iced_core::window::Id>| async move {
-                use iced_futures::futures::SinkExt;
-
-                // Bridge std::sync::mpsc → async channel via a dedicated thread,
-                // so idle costs nothing and events deliver instantly.
-                let (async_tx, mut async_rx) =
-                    iced_futures::futures::channel::mpsc::channel::<iced_core::window::Id>(100);
-
-                std::thread::Builder::new()
-                    .name("first-frame-bridge".into())
-                    .spawn(move || {
-                        let (_, rx) = get_first_frame_channel();
-                        let rx = rx.lock().expect("first frame rx lock");
-                        while let Ok(id) = rx.recv() {
-                            if async_tx.clone().try_send(id).is_err() {
-                                log::warn!(
-                                    "First frame bridge: async channel full, dropping event"
-                                );
-                            }
-                        }
-                    })
-                    .expect("spawn first frame bridge thread");
-
-                use iced_futures::futures::StreamExt;
-                while let Some(id) = async_rx.next().await {
-                    let _ = output.send(id).await;
-                }
-            },
-        )
+        get_first_frame_channel().events()
     })
 }
 
@@ -514,23 +298,16 @@ pub use layershellev::ext_workspace::{
 };
 
 #[cfg(feature = "workspaces")]
-static WORKSPACES_CHANNEL: std::sync::OnceLock<SharedChannel<WorkspaceEvent>> =
-    std::sync::OnceLock::new();
+static WORKSPACES_CHANNEL: OnceLock<Relay<WorkspaceEvent>> = OnceLock::new();
 
 #[cfg(feature = "workspaces")]
-fn get_workspaces_channel() -> &'static SharedChannel<WorkspaceEvent> {
-    WORKSPACES_CHANNEL.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        (std::sync::Mutex::new(tx), std::sync::Mutex::new(rx))
-    })
+fn get_workspaces_channel() -> &'static Relay<WorkspaceEvent> {
+    WORKSPACES_CHANNEL.get_or_init(Relay::new)
 }
 
 #[cfg(feature = "workspaces")]
 pub(crate) fn send_workspaces_event(event: WorkspaceEvent) {
-    let (tx, _) = get_workspaces_channel();
-    if let Ok(tx) = tx.lock() {
-        let _ = tx.send(event);
-    }
+    get_workspaces_channel().send(event);
 }
 
 /// Subscription for the desktops of every workspace.
@@ -545,33 +322,7 @@ pub fn workspaces_subscription() -> iced_futures::Subscription<WorkspaceEvent> {
     struct WorkspacesSubscription;
 
     iced_futures::Subscription::run_with(WorkspacesSubscription, |_| {
-        iced_futures::stream::channel(
-            100,
-            |mut output: iced_futures::futures::channel::mpsc::Sender<WorkspaceEvent>| async move {
-                use iced_futures::futures::SinkExt;
-
-                let (async_tx, mut async_rx) =
-                    iced_futures::futures::channel::mpsc::channel::<WorkspaceEvent>(100);
-
-                std::thread::Builder::new()
-                    .name("workspaces-bridge".into())
-                    .spawn(move || {
-                        let (_, rx) = get_workspaces_channel();
-                        let rx = rx.lock().expect("workspaces rx lock");
-                        while let Ok(event) = rx.recv() {
-                            if async_tx.clone().try_send(event).is_err() {
-                                log::warn!("Workspaces bridge: channel full");
-                            }
-                        }
-                    })
-                    .expect("spawn workspaces bridge thread");
-
-                use iced_futures::futures::StreamExt;
-                while let Some(event) = async_rx.next().await {
-                    let _ = output.send(event).await;
-                }
-            },
-        )
+        get_workspaces_channel().events()
     })
 }
 
@@ -582,21 +333,14 @@ pub struct SizeTransitionEvent {
     pub transition: SizeTransition,
 }
 
-static SIZE_TRANSITION_CHANNEL: std::sync::OnceLock<SharedChannel<SizeTransitionEvent>> =
-    std::sync::OnceLock::new();
+static SIZE_TRANSITION_CHANNEL: OnceLock<Relay<SizeTransitionEvent>> = OnceLock::new();
 
-fn get_size_transition_channel() -> &'static SharedChannel<SizeTransitionEvent> {
-    SIZE_TRANSITION_CHANNEL.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        (std::sync::Mutex::new(tx), std::sync::Mutex::new(rx))
-    })
+fn get_size_transition_channel() -> &'static Relay<SizeTransitionEvent> {
+    SIZE_TRANSITION_CHANNEL.get_or_init(Relay::new)
 }
 
 pub(crate) fn send_size_transition_event(event: SizeTransitionEvent) {
-    let (tx, _) = get_size_transition_channel();
-    if let Ok(tx) = tx.lock() {
-        let _ = tx.send(event);
-    }
+    get_size_transition_channel().send(event);
 }
 
 /// Subscription for size-transition events.
@@ -611,52 +355,19 @@ pub fn size_transition_subscription() -> iced_futures::Subscription<SizeTransiti
     struct SizeTransitionSubscription;
 
     iced_futures::Subscription::run_with(SizeTransitionSubscription, |_| {
-        iced_futures::stream::channel(
-            100,
-            |mut output: iced_futures::futures::channel::mpsc::Sender<SizeTransitionEvent>| async move {
-                use iced_futures::futures::SinkExt;
-
-                let (async_tx, mut async_rx) =
-                    iced_futures::futures::channel::mpsc::channel::<SizeTransitionEvent>(100);
-
-                std::thread::Builder::new()
-                    .name("size-transition-bridge".into())
-                    .spawn(move || {
-                        let (_, rx) = get_size_transition_channel();
-                        let rx = rx.lock().expect("size transition rx lock");
-                        while let Ok(event) = rx.recv() {
-                            if async_tx.clone().try_send(event).is_err() {
-                                log::warn!("Size transition bridge: channel full");
-                            }
-                        }
-                    })
-                    .expect("spawn size transition bridge thread");
-
-                use iced_futures::futures::StreamExt;
-                while let Some(event) = async_rx.next().await {
-                    let _ = output.send(event).await;
-                }
-            },
-        )
+        get_size_transition_channel().events()
     })
 }
 
-static WORKSPACE_TRANSITION_CHANNEL: std::sync::OnceLock<SharedChannel<WorkspaceTransition>> =
-    std::sync::OnceLock::new();
+static WORKSPACE_TRANSITION_CHANNEL: OnceLock<Relay<WorkspaceTransition>> = OnceLock::new();
 
-fn get_workspace_transition_channel() -> &'static SharedChannel<WorkspaceTransition> {
-    WORKSPACE_TRANSITION_CHANNEL.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        (std::sync::Mutex::new(tx), std::sync::Mutex::new(rx))
-    })
+fn get_workspace_transition_channel() -> &'static Relay<WorkspaceTransition> {
+    WORKSPACE_TRANSITION_CHANNEL.get_or_init(Relay::new)
 }
 
 /// Send a workspace-transition event (called by the event loop).
 pub(crate) fn send_workspace_transition_event(event: WorkspaceTransition) {
-    let (tx, _) = get_workspace_transition_channel();
-    if let Ok(tx) = tx.lock() {
-        let _ = tx.send(event);
-    }
+    get_workspace_transition_channel().send(event);
 }
 
 /// Subscription for workspace-transition events.
@@ -684,33 +395,7 @@ pub fn workspace_transition_subscription() -> iced_futures::Subscription<Workspa
     struct WorkspaceTransitionSubscription;
 
     iced_futures::Subscription::run_with(WorkspaceTransitionSubscription, |_| {
-        iced_futures::stream::channel(
-            100,
-            |mut output: iced_futures::futures::channel::mpsc::Sender<WorkspaceTransition>| async move {
-                use iced_futures::futures::SinkExt;
-
-                let (async_tx, mut async_rx) =
-                    iced_futures::futures::channel::mpsc::channel::<WorkspaceTransition>(100);
-
-                std::thread::Builder::new()
-                    .name("workspace-transition-bridge".into())
-                    .spawn(move || {
-                        let (_, rx) = get_workspace_transition_channel();
-                        let rx = rx.lock().expect("workspace transition rx lock");
-                        while let Ok(event) = rx.recv() {
-                            if async_tx.clone().try_send(event).is_err() {
-                                log::warn!("Workspace transition bridge: channel full");
-                            }
-                        }
-                    })
-                    .expect("spawn workspace transition bridge thread");
-
-                use iced_futures::futures::StreamExt;
-                while let Some(event) = async_rx.next().await {
-                    let _ = output.send(event).await;
-                }
-            },
-        )
+        get_workspace_transition_channel().events()
     })
 }
 
@@ -1150,6 +835,45 @@ impl From<&DispatchMessage> for WindowEvent {
                 width: *width,
                 height: *height,
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod subscription_tests {
+    use super::{OutputInfoEvent, output_info_subscription, send_output_info_event};
+    use iced_futures::futures::executor::block_on;
+    use iced_futures::futures::stream::{self, StreamExt};
+    use std::time::Duration;
+
+    /// The next event of a subscription that starts now and ends once it has it.
+    fn next_event() -> Option<OutputInfoEvent> {
+        let mut events = iced_futures::subscription::into_recipes(output_info_subscription())
+            .remove(0)
+            .stream(stream::empty().boxed());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let event = block_on(events.next());
+            drop(events);
+            let _ = tx.send(event);
+        });
+        rx.recv_timeout(Duration::from_secs(5)).ok().flatten()
+    }
+
+    /// An app may listen only while one of its surfaces is shown.
+    #[test]
+    fn a_subscription_that_ended_can_start_again() {
+        for width in 1..=3 {
+            let event = OutputInfoEvent {
+                width,
+                height: 1,
+                name: String::new(),
+                x: 0,
+                y: 0,
+                window: None,
+            };
+            send_output_info_event(event.clone());
+            assert_eq!(next_event(), Some(event), "start {width}");
         }
     }
 }
