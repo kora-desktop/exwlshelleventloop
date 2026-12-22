@@ -220,8 +220,10 @@ impl A11y {
         replays
     }
 
-    /// The focus operation for a [`Replay::Focus`].
+    /// The focus operation for a [`Replay::Focus`], to run at once: it is noted as the screen
+    /// reader's, so a tooltip on the widget opens.
     pub(crate) fn focus(widget_id: widget::Id) -> impl iced_core::widget::Operation {
+        focusable::note_reader();
         focusable::focus(widget_id)
     }
 
@@ -325,6 +327,17 @@ mod tests {
         assert_eq!(spoken(&next).len(), 1);
         assert_eq!(spoken(&next)[0].1, "Capture entire screen");
         assert_ne!(spoken(&next)[0].0, spoken(&first)[0].0);
+    }
+
+    #[test]
+    fn a_replayed_focus_is_the_screen_readers() {
+        for event in iced_accessibility::synthetic_click(Point::ORIGIN) {
+            focusable::note_event(&event);
+        }
+        assert_eq!(focusable::last_act(), focusable::LastAct::Pointer);
+
+        let _focus = A11y::focus(widget::Id::new("close"));
+        assert_eq!(focusable::last_act(), focusable::LastAct::Reader);
     }
 
     #[test]
