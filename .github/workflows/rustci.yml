@@ -34,6 +34,7 @@ jobs:
               run: |
                 cargo test -p layershellev --features workspaces --lib workspace_preview
                 cargo test -p iced_layershell --features workspaces --lib workspace_preview
+                cargo test -p iced_layershell --features screencopy --lib captures
 
     release:
         permissions:
