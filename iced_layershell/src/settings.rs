@@ -257,6 +257,8 @@ mod tests {
             transition: None,
             start_hidden: false,
             start_hidden_without_animating: false,
+            #[cfg(feature = "foreign-toplevel")]
+            foreign_toplevel: false,
             auto_size: false,
             special_action: false,
             special_action_default: false,
