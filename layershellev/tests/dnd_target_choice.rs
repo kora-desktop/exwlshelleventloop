@@ -1,12 +1,15 @@
 //! What a drop target chooses for a drag reaches the compositor: the actions it
 //! takes the drag with, and a refusal, which keeps the drop from being read.
-//! The action the compositor settles on reaches the app.
+//! The action the compositor settles on reaches the app. An app that finishes its
+//! moves itself decides when, and whether, the source hears of the end.
 //!
 //! The test runs a fake compositor on its own socket and starts this binary again as the
 //! client (`CHILD` set). The client answers each drag by the marker type it offers and
 //! prints what it hears; the compositor records what the client asks of each offer.
 
-use layershellev::{DispatchMessage, LayerShellEvent, ReturnData, StartMode, WindowState};
+use layershellev::{
+    DispatchMessage, DroppedMove, LayerShellEvent, ReturnData, StartMode, WindowState,
+};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -42,6 +45,14 @@ const REFUSE: &str = "application/x-test-refuse";
 const MOVE: &str = "application/x-test-move";
 /// The client refuses a drag offering this, then takes it as a copy.
 const RETHINK: &str = "application/x-test-rethink";
+/// Set for a client that finishes its moves itself.
+const FINISHES: &str = "LAYERSHELLEV_DND_TARGET_CHOICE_FINISHES";
+/// The client takes a drag offering this as a move, and leaves its drop alone.
+const IGNORE: &str = "application/x-test-ignore";
+/// The client takes a drag offering this as a move, and finishes it when a drag
+/// offering [`END`] enters.
+const KEEP: &str = "application/x-test-keep";
+const END: &str = "application/x-test-end";
 const RUNNING: &str = "client: running";
 /// How long a step may take before the test gives up on it.
 const STEP: Duration = Duration::from_secs(5);
@@ -301,9 +312,33 @@ impl Session {
             .unwrap();
         socket.shutdown(std::net::Shutdown::Write).unwrap();
     }
+
+    /// Drop `offer`, settled as a move, answering its read with `path`.
+    fn drop_move(&mut self, offer: &WlDataOffer, path: &str) {
+        let move_ = (DndAction::Move, DndAction::Move);
+        self.until("taken as a move", |s| s.last_actions(offer) == Some(move_));
+        offer.action(DndAction::Move);
+        self.seen.clear();
+        self.device().drop();
+        self.answer(offer, path);
+        self.until("the drop is over", |s| s.printed("left"));
+    }
+
+    /// Wait for the client to let `offer` go, and say whether it finished it.
+    fn finished(&mut self, offer: &WlDataOffer) -> bool {
+        self.until("let go", |s| s.asked(offer).is_some_and(|a| a.destroyed));
+        self.asked(offer).unwrap().finished
+    }
+
+    /// Whether `offer` was neither finished nor let go.
+    fn waits(&mut self, offer: &WlDataOffer) -> bool {
+        self.settle();
+        let asked = self.asked(offer).unwrap();
+        !asked.finished && !asked.destroyed
+    }
 }
 
-fn start() -> (Session, Child) {
+fn start(finishes: bool) -> (Session, Child) {
     let runtime = tempfile::tempdir().unwrap();
     let socket = runtime.path().join("wayland-dnd-target-choice");
     let listening = ListeningSocket::bind_absolute(socket.clone()).unwrap();
@@ -318,7 +353,11 @@ fn start() -> (Session, Child) {
         handle.create_global::<Compositor, ZwlrLayerShellV1, ()>(4, ());
         handle.create_global::<Compositor, WlDataDeviceManager, ()>(3, ());
     }
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    if finishes {
+        command.env(FINISHES, "1");
+    }
+    let mut child = command
         .env(CHILD, "1")
         .env("XDG_RUNTIME_DIR", runtime.path())
         .env("WAYLAND_DISPLAY", &socket)
@@ -355,10 +394,98 @@ fn main() {
     if std::env::var_os(CHILD).is_some() {
         child();
     }
-    let (mut s, mut child) = start();
+    targets_choose();
+    moves_wait_for_the_app();
+}
+
+/// A client on a compositor of its own, once it runs.
+fn running(finishes: bool) -> (Session, Child) {
+    let (mut s, child) = start(finishes);
     s.until("the client starts", |s| {
         s.printed(RUNNING) && !s.state.devices.is_empty() && !s.state.surfaces.is_empty()
     });
+    (s, child)
+}
+
+fn moves_wait_for_the_app() {
+    let (mut s, mut child) = running(true);
+
+    // A copy is finished once read, as ever.
+    let a = s.enter(None);
+    a.action(DndAction::Copy);
+    s.until("a is a copy", |s| s.printed("selected: 1"));
+    s.device().drop();
+    s.answer(&a, "/a");
+    assert!(s.finished(&a));
+    println!("test a_copy_does_not_wait ... ok");
+
+    // Two moves wait for the app, however long, and end when it says.
+    let b = s.enter(Some(KEEP));
+    s.drop_move(&b, "/b");
+    assert!(s.printed("dropped: /b"));
+    assert!(s.waits(&b), "ended before the app said so");
+    let c = s.enter(Some(KEEP));
+    s.drop_move(&c, "/c");
+    assert!(s.waits(&b) && s.waits(&c));
+    let end = s.enter(Some(END));
+    assert!(s.finished(&b) && s.finished(&c));
+    s.device().leave();
+    s.until("the last drag leaves", |s| {
+        s.asked(&end).is_some_and(|a| a.destroyed)
+    });
+    println!("test a_move_waits_for_the_app ... ok");
+
+    // One the app leaves alone is let go unfinished: its source hears a cancel.
+    let d = s.enter(Some(IGNORE));
+    s.drop_move(&d, "/d");
+    assert!(!s.finished(&d));
+    println!("test a_move_nobody_takes_is_cancelled ... ok");
+
+    // The app gets the files that are here, and the source keeps them all.
+    let e = s.enter(Some(KEEP));
+    s.drop_move(&e, "/e\r\nfile://another-computer.invalid/f");
+    assert!(s.printed("dropped: /e") && !s.printed("dropped: /f"));
+    s.enter(Some(END));
+    assert!(!s.finished(&e));
+    println!("test a_move_of_more_than_the_app_got_is_cancelled ... ok");
+
+    // A source that stops halfway: what came may name another file.
+    let f = s.enter(Some(KEEP));
+    let move_ = (DndAction::Move, DndAction::Move);
+    s.until("f is a move", |s| s.last_actions(&f) == Some(move_));
+    f.action(DndAction::Move);
+    s.seen.clear();
+    s.device().drop();
+    s.until("the drop reads f", |s| {
+        s.asked(&f).is_some_and(|a| !a.receives.is_empty())
+    });
+    let asked = s.state.offers.get_mut(&f.id()).unwrap();
+    asked.receives[0].write_all(b"file:///folder").unwrap();
+    s.until("f is over", |s| s.printed("left"));
+    assert!(!s.printed("dropped: /folder"));
+    s.enter(Some(END));
+    assert!(!s.finished(&f));
+    println!("test a_move_cut_short_is_dropped_as_nothing ... ok");
+
+    // Dropped before the compositor answered for the move: finishing with no
+    // action settled would be a protocol error.
+    let g = s.enter(Some(KEEP));
+    g.action(DndAction::Copy);
+    s.until("g is a move", |s| s.last_actions(&g) == Some(move_));
+    s.seen.clear();
+    s.device().drop();
+    s.answer(&g, "/g");
+    s.until("g is over", |s| s.printed("left"));
+    s.enter(Some(END));
+    assert!(!s.finished(&g));
+    println!("test a_move_not_settled_is_cancelled ... ok");
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+fn targets_choose() {
+    let (mut s, mut child) = running(false);
     let copy = (DndAction::Copy, DndAction::Copy);
 
     // A drag the app says nothing about is taken as its file list, as a copy.
@@ -447,6 +574,9 @@ fn child() -> ! {
         .with_connection(Some(connection))
         .build()
         .expect("the client could not reach the fake compositor");
+    let finishes = std::env::var_os(FINISHES).is_some();
+    let state = state.with_app_finished_moves(finishes);
+    let (mut keep, mut kept) = (false, Vec::new());
     let result = state.running(move |event, ev, _| {
         match event {
             LayerShellEvent::InitRequest => eprintln!("{RUNNING}"),
@@ -454,7 +584,15 @@ fn child() -> ! {
                 mime_types, ..
             }) => {
                 let offers = |m: &str| mime_types.iter().any(|t| t == m);
-                if offers(REFUSE) {
+                keep = offers(KEEP);
+                if offers(KEEP) || offers(IGNORE) {
+                    let move_ = DndAction::Move.bits();
+                    ev.set_dnd_actions(move_, move_);
+                } else if offers(END) {
+                    // As an app does, off the event loop's thread.
+                    let kept = std::mem::take(&mut kept);
+                    std::thread::spawn(|| kept.into_iter().for_each(DroppedMove::finish));
+                } else if offers(REFUSE) {
                     ev.accept_dnd_mime_type(None);
                     ev.set_dnd_actions(0, 0);
                 } else if offers(MOVE) {
@@ -472,7 +610,12 @@ fn child() -> ! {
             LayerShellEvent::RequestMessages(DispatchMessage::FileDropped(path)) => {
                 eprintln!("dropped: {}", path.display());
             }
-            LayerShellEvent::RequestMessages(DispatchMessage::DndLeft) => eprintln!("left"),
+            LayerShellEvent::RequestMessages(DispatchMessage::DndLeft) => {
+                if keep {
+                    kept.extend(ev.take_dropped_move());
+                }
+                eprintln!("left");
+            }
             _ => {}
         }
         ReturnData::None

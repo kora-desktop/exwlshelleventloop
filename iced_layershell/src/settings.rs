@@ -57,6 +57,13 @@ pub struct Settings {
     /// set the used wayland connection, all wayland object will share it, and they can be used by
     /// each other.
     pub with_connection: Option<Connection>,
+
+    /// Whether the app finishes the moves dropped on it, with
+    /// [`dropped_move`](crate::dropped_move).
+    ///
+    /// By default a drop is finished as soon as it is read, which lets the source
+    /// of a move delete its original before the app has done anything with it.
+    pub app_finished_moves: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -69,6 +76,7 @@ impl Default for Settings {
             antialiasing: false,
             virtual_keyboard_support: None,
             with_connection: None,
+            app_finished_moves: false,
         }
     }
 }
