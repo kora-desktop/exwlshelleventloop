@@ -120,7 +120,9 @@ pub use waycrate_xkbkeycode::xkb_keyboard;
 
 mod activation_token;
 mod dnd_read;
+mod dropped_move;
 pub use activation_token::ActivationTokenReply;
+pub use dropped_move::DroppedMove;
 pub mod adaptive_foreground;
 pub mod background_effect;
 pub mod blur;
@@ -1163,6 +1165,10 @@ struct DndCurrent {
     /// empty if none ever is, because that event is only sent when the action
     /// CHANGES and it starts out empty. See [`DndCurrent::finish`].
     action: DndAction,
+    /// The actions we last asked for.
+    asked: DndAction,
+    /// Whether this is a drag we started ourselves.
+    own: bool,
     /// What the app asked to read of the offer while it hovers, and what came
     /// back (see `request_dnd_data`).
     reads: dnd_read::OfferReads,
@@ -1195,16 +1201,22 @@ impl DndCurrent {
     /// Declining to finish is safe: the `destroy` that follows is what tells the
     /// source the drop was not taken.
     fn finish(&self) {
-        if may_finish(self.offer.version(), self.action) {
+        if self.may_finish() {
             self.offer.finish();
         }
+    }
+
+    /// See [`Self::finish`]. An action we no longer ask for is one the compositor
+    /// has yet to answer, and its answer may be none.
+    fn may_finish(&self) -> bool {
+        may_finish(self.offer.version(), self.action) && self.asked.contains(self.action)
     }
 }
 
 /// Whether `wl_data_offer.finish` is legal on an offer at this version with this
 /// negotiated action.
 ///
-/// Split out from [`DndCurrent::finish`] because the answer cannot be tested
+/// Split out from [`DndCurrent::may_finish`] because the answer cannot be tested
 /// through it — that needs a live `WlDataOffer`, and getting it wrong does not
 /// misbehave, it kills the process.
 fn may_finish(version: u32, action: DndAction) -> bool {
@@ -1353,6 +1365,14 @@ pub struct WindowState<T> {
     selection_offer: Option<(WlDataOffer, Vec<String>)>,
     /// Surface that initiated an outgoing drag — routes source-side events.
     dnd_source_origin: Option<id::Id>,
+    /// The source of the drag we started last, and whether it was dropped. A
+    /// dropped one ends when its target says, which may be after the next starts.
+    dnd_source: Option<(ObjectId, bool)>,
+    /// The app finishes the moves dropped on it: see
+    /// [`Self::with_app_finished_moves`].
+    app_finished_moves: bool,
+    /// The move dropped last, until the app takes it.
+    dropped_move: Option<DroppedMove>,
     /// Serial of the most recent pointer button press (required by `start_drag`).
     last_button_serial: Option<u32>,
     /// Serial of the latest user input (a pointer button, key or touch): what
@@ -3177,7 +3197,7 @@ impl<T: 'static> WindowState<T> {
         let mut buf = Vec::new();
         let _ = reader.read_to_end(&mut buf);
 
-        let paths = parse_uri_list(&buf);
+        let (paths, _) = parse_uri_list(&buf);
         log::info!(target: "kcopy_dnd", "read_selection_uri_list: {} bytes -> {} path(s)", buf.len(), paths.len());
         Some(paths)
     }
@@ -3216,6 +3236,7 @@ impl<T: 'static> WindowState<T> {
         log::debug!(target: "kcopy_dnd", "set_dnd_actions({actions:?}, {preferred:?})");
         let was_refused = dnd.refused;
         dnd.refused = actions.is_empty();
+        dnd.asked = actions;
         if dnd.refused {
             // Below version 3 a refusal is a refused type.
             dnd.offer.accept(dnd.serial, None);
@@ -3244,7 +3265,6 @@ impl<T: 'static> WindowState<T> {
     pub fn request_dnd_data(&mut self, mime: String) {
         use std::os::fd::AsFd;
 
-        let self_drag = self.dnd_source_origin.is_some();
         let Some(dnd) = self.dnd_current.as_mut() else {
             log::debug!(target: "kcopy_dnd", "request_dnd_data({mime}): no drag over us");
             return;
@@ -3265,7 +3285,7 @@ impl<T: 'static> WindowState<T> {
         }
         // Our own drag: what it offers is here, and the source that would write
         // it to a socket runs on this very thread.
-        if self_drag
+        if dnd.own
             && let Some(own) = self.dnd_source_data.as_ref()
             && let Some(data) = own
                 .mime_types
@@ -3336,6 +3356,35 @@ impl<T: 'static> WindowState<T> {
         self.deliver_dnd_data(surface, mime, data);
     }
 
+    /// The move that was just dropped, for the app to end once it has applied it.
+    ///
+    /// Ask as the drop's `DndLeft` arrives, with
+    /// [`Self::with_app_finished_moves`] on. A move nobody takes then is
+    /// cancelled.
+    pub fn take_dropped_move(&mut self) -> Option<DroppedMove> {
+        self.dropped_move.take()
+    }
+
+    /// End the dropped `dnd`: at once, or when the app says for a move it
+    /// finishes itself. `whole` is whether all it carried was handed over, or
+    /// `None` when nothing of it was read.
+    fn end_drop(&mut self, dnd: DndCurrent, whole: Option<bool>) {
+        self.dnd_offer_mimes.remove(&dnd.offer.id());
+        if self.app_finished_moves && dropped_move::asks_move(dnd.asked) {
+            let may_finish = dnd.may_finish();
+            let dropped = DroppedMove::new(dnd.offer, may_finish, whole == Some(true));
+            // Two at once can't be told apart by the app: neither is a move then.
+            if self.dropped_move.take().is_none() {
+                self.dropped_move = Some(dropped);
+            }
+            return;
+        }
+        if whole.is_some() {
+            dnd.finish();
+        }
+        dnd.offer.destroy();
+    }
+
     /// The offer `dnd` ends: stop every read of it still open.
     fn end_dnd_reads(&mut self, dnd: &DndCurrent) {
         self.to_remove_tokens.extend(dnd.reads.tokens());
@@ -3395,6 +3444,7 @@ impl<T: 'static> WindowState<T> {
             source.set_actions(DndAction::from_bits_truncate(actions));
         }
         self.dnd_source_origin = self.current_surface_id();
+        self.dnd_source = Some((source.id(), false));
         let icon_surface = icon.and_then(|i| self.build_dnd_icon(i));
         log::info!(target: "kcopy_dnd", "start_drag mimes={mime_types:?} serial={serial} icon={}", icon_surface.is_some());
         device.start_drag(Some(&source), &surface, icon_surface.as_ref(), serial);
@@ -4490,6 +4540,18 @@ impl<T> WindowState<T> {
         self
     }
 
+    /// Let the app end the moves dropped on it.
+    ///
+    /// A drop is otherwise finished as soon as it is read, and a finished move is
+    /// the source's cue to delete its original, whether or not the app went on to
+    /// keep what was dropped. With this on, a drop the app asked to take as a move
+    /// ([`Self::set_dnd_actions`]) waits for it: see [`Self::take_dropped_move`].
+    /// Other drops are finished as before.
+    pub fn with_app_finished_moves(mut self, app_finished_moves: bool) -> Self {
+        self.app_finished_moves = app_finished_moves;
+        self
+    }
+
     /// Effective transition for a surface: its per-surface override if set,
     /// otherwise the global transition.
     /// Use `transition` for the surface's hides and shows from now on.
@@ -4683,6 +4745,9 @@ impl<T> Default for WindowState<T> {
             dnd_reads_queued: Vec::new(),
             selection_offer: None,
             dnd_source_origin: None,
+            dnd_source: None,
+            app_finished_moves: false,
+            dropped_move: None,
             last_button_serial: None,
             last_input_serial: None,
             dnd_icon: None,
@@ -5611,29 +5676,57 @@ impl<T> Dispatch<wl_pointer::WlPointer, ()> for WindowState<T> {
 
 /// Parse a `text/uri-list` payload (raw bytes) into local filesystem paths: one
 /// `file:` URI per line, ignoring blank lines and `#` comments, percent-decoding
-/// the path. Non-`file:` URIs (e.g. `http://`) are skipped — we can only attach
-/// local files. The bytes are first decoded to text, transcoding UTF-16 sources
+/// the path. Other URIs (e.g. `http://`, or a file on another computer) are
+/// skipped — we can only attach local files — and the second value is then
+/// `false`. The bytes are first decoded to text, transcoding UTF-16 sources
 /// (some X11/XWayland drags deliver wide-encoded URI lists).
-fn parse_uri_list(buf: &[u8]) -> Vec<std::path::PathBuf> {
+fn parse_uri_list(buf: &[u8]) -> (Vec<std::path::PathBuf>, bool) {
+    let host = std::cell::OnceCell::new();
+    let local = |name: &str| {
+        name.is_empty()
+            || name.eq_ignore_ascii_case("localhost")
+            || host
+                .get_or_init(host_name)
+                .as_deref()
+                .is_some_and(|host| name.eq_ignore_ascii_case(host))
+    };
     let text = decode_uri_text(buf);
-    text.lines()
+    let mut whole = true;
+    let paths = text
+        .lines()
         // Trim whitespace *and* stray NULs (wide-encoded leftovers / padding).
         .map(|line| line.trim_matches(|c: char| c.is_whitespace() || c == '\0'))
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .filter_map(uri_to_path)
-        .collect()
+        .filter_map(|uri| {
+            let path = uri_to_path(uri, local);
+            whole &= path.is_some();
+            path
+        })
+        .collect();
+    (paths, whole)
+}
+
+/// This computer's name, if the system says it.
+fn host_name() -> Option<String> {
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").ok()?;
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 /// Convert one `file:` URI to a path, accepting the `file:/path`,
 /// `file://host/path`, and `file:///path` spellings. Returns `None` for other
-/// schemes or malformed entries.
-fn uri_to_path(uri: &str) -> Option<std::path::PathBuf> {
+/// schemes, a host that is not `local`, or malformed entries.
+fn uri_to_path(uri: &str, local: impl Fn(&str) -> bool) -> Option<std::path::PathBuf> {
     // Drop a UTF-8 BOM if it rode in on the first line.
     let uri = uri.trim_start_matches('\u{feff}');
     let rest = uri.strip_prefix("file:")?;
-    let path = if let Some(after_authority) = rest.strip_prefix("//") {
+    let path = if let Some(after_slashes) = rest.strip_prefix("//") {
         // `//host/abs-path` (host usually empty → `///abs-path`).
-        &after_authority[after_authority.find('/')?..]
+        let (host, path) = after_slashes.split_at(after_slashes.find('/')?);
+        if !local(host) {
+            return None;
+        }
+        path
     } else if rest.starts_with('/') {
         // `file:/abs-path` (no authority).
         rest
@@ -5793,6 +5886,8 @@ impl<T: 'static> Dispatch<WlDataDevice, ()> for WindowState<T> {
                         // `set_actions` above with an `action` event of its own,
                         // which the `WlDataOffer` dispatch records here.
                         action: DndAction::empty(),
+                        asked: DndAction::Copy,
+                        own: matches!(state.dnd_source, Some((_, false))),
                         reads: dnd_read::OfferReads::default(),
                     });
                 }
@@ -5843,15 +5938,20 @@ impl<T: 'static> Dispatch<WlDataDevice, ()> for WindowState<T> {
                         .message
                         .push((surface_id, DispatchMessageInner::DndDrop));
                     // Self-drop: don't block-read our own uri-list (our source's
-                    // Send runs on this thread). finish() completes it; the drop
-                    // position comes from DndDrop + the last DndMotion.
-                    let is_self_drop = state.dnd_source_origin.is_some();
-                    if dnd.has_uri_list && is_self_drop {
-                        dnd.finish();
+                    // Send runs on this thread). The drop position comes from
+                    // DndDrop + the last DndMotion.
+                    let mut whole = None;
+                    if dnd.has_uri_list && dnd.own {
+                        let own = state.dnd_source_data.as_ref().and_then(|own| {
+                            let at = own.mime_types.iter().position(|m| m == URI_LIST_MIME)?;
+                            own.data.get(at)
+                        });
+                        whole = Some(own.is_some_and(|list| parse_uri_list(list).1));
                     } else if let Some(read) = dnd.reads.data(URI_LIST_MIME) {
                         // Read while it hovered: no second trip to the source.
-                        dnd.finish();
-                        for path in parse_uri_list(read) {
+                        let (paths, all) = parse_uri_list(read);
+                        whole = Some(all);
+                        for path in paths {
                             state
                                 .message
                                 .push((surface_id, DispatchMessageInner::FileDropped(path)));
@@ -5867,9 +5967,18 @@ impl<T: 'static> Dispatch<WlDataDevice, ()> for WindowState<T> {
                             let _ = reader.set_read_timeout(Some(URI_LIST_READ_TIMEOUT));
                             use std::io::Read;
                             let mut buf = Vec::new();
-                            let _ = reader.read_to_end(&mut buf);
-                            dnd.finish();
-                            for path in parse_uri_list(&buf) {
+                            let read = reader.read_to_end(&mut buf);
+                            // A list cut short may end in the folder of the file it
+                            // meant to name: no app may move that away.
+                            if read.is_err()
+                                && state.app_finished_moves
+                                && dropped_move::asks_move(dnd.asked)
+                            {
+                                buf.clear();
+                            }
+                            let (paths, all) = parse_uri_list(&buf);
+                            whole = Some(all && read.is_ok());
+                            for path in paths {
                                 state
                                     .message
                                     .push((surface_id, DispatchMessageInner::FileDropped(path)));
@@ -5894,7 +6003,6 @@ impl<T: 'static> Dispatch<WlDataDevice, ()> for WindowState<T> {
                     state
                         .message
                         .push((surface_id, DispatchMessageInner::DndLeft));
-                    state.dnd_offer_mimes.remove(&dnd.offer.id());
                     // Destroying a dropped-but-unfinished offer is how the source
                     // learns the drop was declined: smithay answers it with
                     // `wl_data_source.cancelled` (its `wl_data_offer` `Destroy`
@@ -5914,7 +6022,7 @@ impl<T: 'static> Dispatch<WlDataDevice, ()> for WindowState<T> {
                     // treat this as a declined drop at all. The real fix is to
                     // stop accepting mimes we will never read — see the `Enter`
                     // arm's `mimes.first()` fallback — not to finish here.
-                    dnd.offer.destroy();
+                    state.end_drop(dnd, whole);
                 }
             }
             // A clipboard selection offer. Text still goes through iced's own
@@ -6011,6 +6119,11 @@ impl<T: 'static> Dispatch<WlDataSource, DndSourceData> for WindowState<T> {
     ) {
         use std::os::fd::{AsRawFd, FromRawFd};
         let origin = state.dnd_source_origin;
+        // The end of a drag that a later one has replaced: nothing here is its.
+        let current = state
+            .dnd_source
+            .as_ref()
+            .is_some_and(|(id, _)| *id == source.id());
         match event {
             // The destination asked for the data for `mime_type` — write our
             // pre-serialized blob to the fd. We must NOT close the fd here
@@ -6024,18 +6137,25 @@ impl<T: 'static> Dispatch<WlDataSource, DndSourceData> for WindowState<T> {
                     std::mem::forget(file);
                 }
             }
+            wl_data_source::Event::Cancelled | wl_data_source::Event::DndFinished if !current => {
+                source.destroy();
+            }
             wl_data_source::Event::Cancelled => {
                 state
                     .message
                     .push((origin, DispatchMessageInner::DndSourceCancelled));
                 source.destroy();
                 state.dnd_source_origin = None;
+                state.dnd_source = None;
                 state.dnd_source_data = None;
                 if let Some(icon) = state.dnd_icon.take() {
                     icon.destroy();
                 }
             }
             wl_data_source::Event::DndDropPerformed => {
+                if let Some((_, dropped)) = state.dnd_source.as_mut().filter(|_| current) {
+                    *dropped = true;
+                }
                 state
                     .message
                     .push((origin, DispatchMessageInner::DndSourceDropPerformed));
@@ -6046,6 +6166,7 @@ impl<T: 'static> Dispatch<WlDataSource, DndSourceData> for WindowState<T> {
                     .push((origin, DispatchMessageInner::DndSourceFinished));
                 source.destroy();
                 state.dnd_source_origin = None;
+                state.dnd_source = None;
                 state.dnd_source_data = None;
                 if let Some(icon) = state.dnd_icon.take() {
                     icon.destroy();
@@ -9621,6 +9742,9 @@ impl<T: 'static> WindowState<T> {
                         }
                     }
 
+                    // The app has heard of the drop by now: a move it left is cancelled.
+                    window_state.dropped_move = None;
+
                     let to_be_closed_ids = window_state.closing_order();
                     if !to_be_closed_ids.is_empty() {
                         log::info!(target: "move_debug", "processing {} to_be_closed unit(s) (request_flag.close)", to_be_closed_ids.len());
@@ -10089,6 +10213,24 @@ mod activation_token_tests;
 #[cfg(test)]
 mod tests {
     use super::{DndAction, default_dnd_mime, dnd_actions, may_finish};
+
+    /// A path list names files here only: another computer's path may be a file
+    /// of ours too.
+    #[test]
+    fn a_path_list_names_files_on_this_computer() {
+        let one = |uri: &str| crate::parse_uri_list(uri.as_bytes());
+        let here = (vec![std::path::PathBuf::from("/a b")], true);
+        for uri in ["file:///a%20b", "file:/a%20b", "file://LocalHost/a%20b"] {
+            assert_eq!(one(uri), here, "{uri}");
+        }
+        let name = crate::host_name().expect("a computer with a name");
+        assert_eq!(one(&format!("file://{name}/a%20b")), here);
+        for uri in ["file://another.invalid/a", "https://a.invalid/b", "file:a"] {
+            assert_eq!(one(uri), (Vec::new(), false), "{uri}");
+        }
+        let (paths, whole) = one("# two\r\nfile:///a\r\nfile://another.invalid/b\r\n");
+        assert_eq!((paths.len(), whole), (1, false));
+    }
 
     /// The ordinary incoming file drop: a v3 offer on which the compositor
     /// settled on Copy. Finishing tells the source we took the data.
