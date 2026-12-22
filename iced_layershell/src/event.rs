@@ -8,6 +8,8 @@ use layershellev::reexport::wayland_client::{ButtonState, KeyState, WEnum, WlCom
 #[cfg(feature = "screencopy")]
 pub use layershellev::screencopy::{CapturedFrame, ScreencopyEvent};
 use layershellev::xkb_keyboard::KeyEvent as LayerShellKeyEvent;
+#[cfg(feature = "screencopy")]
+use std::collections::VecDeque;
 use std::sync::OnceLock;
 
 use iced_core::keyboard::Modifiers as IcedModifiers;
@@ -46,6 +48,88 @@ impl<T: Send + 'static> Relay<T> {
     }
 }
 
+/// The captures waiting for an app's subscription. A window that keeps drawing
+/// makes a picture many times a second, so only its newest waits: at most one
+/// frame per window, after the window's last failure if there was one.
+#[cfg(feature = "screencopy")]
+struct Captures {
+    waiting: std::sync::Mutex<VecDeque<ScreencopyEvent>>,
+    /// Told when `waiting` is no longer empty.
+    filled: Relay<()>,
+}
+
+#[cfg(feature = "screencopy")]
+impl Captures {
+    fn new() -> Self {
+        Self {
+            waiting: std::sync::Mutex::default(),
+            filled: Relay::new(),
+        }
+    }
+
+    fn waiting(&self) -> std::sync::MutexGuard<'_, VecDeque<ScreencopyEvent>> {
+        self.waiting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn send(&self, event: ScreencopyEvent) {
+        let mut waiting = self.waiting();
+        let was_empty = waiting.is_empty();
+        match &event {
+            // In the older frame's place, so a window that never stops drawing
+            // still gets its turn.
+            ScreencopyEvent::Ready(frame) => {
+                let id = frame.toplevel_id;
+                let older = waiting.iter_mut().find(
+                    |event| matches!(event, ScreencopyEvent::Ready(older) if older.toplevel_id == id),
+                );
+                if let Some(older) = older {
+                    *older = event;
+                    return;
+                }
+            }
+            ScreencopyEvent::Failed { toplevel_id, .. } => {
+                waiting.retain(|event| capture_id(event) != *toplevel_id);
+            }
+        }
+        waiting.push_back(event);
+        drop(waiting);
+        if was_empty {
+            self.filled.send(());
+        }
+    }
+
+    /// Drop what waits for a window that closed.
+    #[cfg(feature = "foreign-toplevel")]
+    fn forget(&self, toplevel_id: u32) {
+        self.waiting()
+            .retain(|event| capture_id(event) != toplevel_id);
+    }
+
+    fn events(&'static self) -> impl Stream<Item = ScreencopyEvent> + Send + 'static {
+        stream::once(self.filled.receiver.lock()).flat_map(move |filled| {
+            stream::unfold(filled, move |mut filled| async move {
+                loop {
+                    let event = self.waiting().pop_front();
+                    if let Some(event) = event {
+                        return Some((event, filled));
+                    }
+                    filled.next().await?;
+                }
+            })
+        })
+    }
+}
+
+#[cfg(feature = "screencopy")]
+fn capture_id(event: &ScreencopyEvent) -> u32 {
+    match event {
+        ScreencopyEvent::Ready(frame) => frame.toplevel_id,
+        ScreencopyEvent::Failed { toplevel_id, .. } => *toplevel_id,
+    }
+}
+
 // Global channel for foreign toplevel events
 #[cfg(feature = "foreign-toplevel")]
 static FOREIGN_TOPLEVEL_CHANNEL: OnceLock<Relay<ForeignToplevelEvent>> = OnceLock::new();
@@ -58,6 +142,10 @@ fn get_foreign_toplevel_channel() -> &'static Relay<ForeignToplevelEvent> {
 /// Send a foreign toplevel event (called by the event loop)
 #[cfg(feature = "foreign-toplevel")]
 pub(crate) fn send_foreign_toplevel_event(event: ForeignToplevelEvent) {
+    #[cfg(feature = "screencopy")]
+    if let ForeignToplevelEvent::Closed(id) = &event {
+        get_screencopy_channel().forget(*id);
+    }
     get_foreign_toplevel_channel().send(event);
 }
 
@@ -93,11 +181,11 @@ pub fn foreign_toplevel_subscription() -> iced_futures::Subscription<ForeignTopl
 
 // Global channel for screencopy events
 #[cfg(feature = "screencopy")]
-static SCREENCOPY_CHANNEL: OnceLock<Relay<ScreencopyEvent>> = OnceLock::new();
+static SCREENCOPY_CHANNEL: OnceLock<Captures> = OnceLock::new();
 
 #[cfg(feature = "screencopy")]
-fn get_screencopy_channel() -> &'static Relay<ScreencopyEvent> {
-    SCREENCOPY_CHANNEL.get_or_init(Relay::new)
+fn get_screencopy_channel() -> &'static Captures {
+    SCREENCOPY_CHANNEL.get_or_init(Captures::new)
 }
 
 /// Send a screencopy event (called by the event loop)
@@ -108,7 +196,8 @@ pub(crate) fn send_screencopy_event(event: ScreencopyEvent) {
 
 /// Subscription for screencopy events
 ///
-/// Use this to receive captured frame data from toplevel windows.
+/// Use this to receive captured frame data from toplevel windows. Of the frames
+/// that wait to be received, each window's newest is kept.
 /// Requires `screencopy: true` and `foreign_toplevel: true` in the layer shell settings.
 #[cfg(feature = "screencopy")]
 pub fn screencopy_subscription() -> iced_futures::Subscription<ScreencopyEvent> {
@@ -875,5 +964,91 @@ mod subscription_tests {
             send_output_info_event(event.clone());
             assert_eq!(next_event(), Some(event), "start {width}");
         }
+    }
+}
+
+#[cfg(all(test, feature = "screencopy"))]
+mod captures_tests {
+    use super::{CapturedFrame, Captures, ScreencopyEvent};
+    use iced_futures::futures::FutureExt;
+    use iced_futures::futures::StreamExt;
+
+    fn captures() -> &'static Captures {
+        Box::leak(Box::new(Captures::new()))
+    }
+
+    fn frame(toplevel_id: u32, shade: u32) -> ScreencopyEvent {
+        ScreencopyEvent::Ready(CapturedFrame {
+            toplevel_id,
+            width: shade,
+            height: 1,
+            rgba: Vec::new(),
+        })
+    }
+
+    fn failed(toplevel_id: u32) -> ScreencopyEvent {
+        ScreencopyEvent::Failed {
+            toplevel_id,
+            reason: String::new(),
+        }
+    }
+
+    /// What a subscription that starts now gets: each window with its frame's
+    /// number, or `None` for a failure.
+    fn received(captures: &'static Captures) -> Vec<(u32, Option<u32>)> {
+        let mut events = Box::pin(captures.events());
+        std::iter::from_fn(|| events.next().now_or_never().flatten())
+            .map(|event| match event {
+                ScreencopyEvent::Ready(frame) => (frame.toplevel_id, Some(frame.width)),
+                ScreencopyEvent::Failed { toplevel_id, .. } => (toplevel_id, None),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_window_that_draws_with_nobody_listening_holds_one_frame() {
+        let captures = captures();
+        for shade in 1..=600 {
+            captures.send(frame(7, shade));
+        }
+        assert_eq!(captures.waiting().len(), 1);
+        assert_eq!(received(captures), [(7, Some(600))]);
+        // And again for a subscription that starts later.
+        captures.send(frame(7, 601));
+        captures.send(frame(7, 602));
+        assert_eq!(received(captures), [(7, Some(602))]);
+        assert_eq!(received(captures), []);
+    }
+
+    #[test]
+    fn a_window_that_never_stops_drawing_keeps_its_turn() {
+        let captures = captures();
+        captures.send(frame(1, 1));
+        captures.send(frame(2, 1));
+        captures.send(frame(1, 2));
+        assert_eq!(received(captures), [(1, Some(2)), (2, Some(1))]);
+    }
+
+    #[test]
+    fn a_failure_is_told_after_older_frames_and_before_newer_ones() {
+        let captures = captures();
+        captures.send(frame(1, 1));
+        captures.send(failed(1));
+        assert_eq!(received(captures), [(1, None)]);
+
+        captures.send(failed(1));
+        captures.send(frame(1, 2));
+        captures.send(frame(1, 3));
+        assert_eq!(received(captures), [(1, None), (1, Some(3))]);
+    }
+
+    #[cfg(feature = "foreign-toplevel")]
+    #[test]
+    fn a_window_that_closed_leaves_nothing_waiting() {
+        let captures = captures();
+        captures.send(frame(1, 1));
+        captures.send(frame(2, 1));
+        captures.forget(1);
+        assert_eq!(received(captures), [(2, Some(1))]);
     }
 }
