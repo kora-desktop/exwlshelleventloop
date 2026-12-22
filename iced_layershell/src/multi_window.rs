@@ -7,7 +7,11 @@ use crate::{
     user_interface::UserInterfaces,
 };
 use crate::{
-    actions::LayershellCustomAction, clipboard::LayerShellClipboard, conversion, error::Error,
+    actions::LayershellCustomAction,
+    clipboard::LayerShellClipboard,
+    conversion,
+    dropped_move::{self, DroppedMove},
+    error::Error,
 };
 use crate::{
     event::{IcedLayerShellEvent, WindowEvent as LayerShellWindowEvent},
@@ -161,7 +165,8 @@ where
         .with_exclusive_zone(settings.layer_settings.exclusive_zone)
         .with_margin(settings.layer_settings.margin)
         .with_keyboard_interacivity(settings.layer_settings.keyboard_interactivity)
-        .with_connection(settings.with_connection);
+        .with_connection(settings.with_connection)
+        .with_app_finished_moves(settings.app_finished_moves);
 
     // Apply corner radius if set
     let ev = if let Some(radii) = settings.layer_settings.corner_radius {
@@ -389,6 +394,8 @@ where
     user_interfaces: UserInterfaces<P>,
     waiting_layer_shell_actions: Vec<(Option<IcedId>, LayershellCustomAction)>,
     iced_events: Vec<(IcedId, IcedEvent)>,
+    /// The moves whose drops are in `iced_events`, for the app to finish.
+    dropped_moves: Vec<DroppedMove>,
     swipe: crate::swipe::Swipe,
     messages: Vec<P::Message>,
     /// What the program asked to announce, for the next published tree.
@@ -497,6 +504,7 @@ where
             user_interfaces: UserInterfaces::new(application),
             waiting_layer_shell_actions: Default::default(),
             iced_events: Default::default(),
+            dropped_moves: Default::default(),
             swipe: Default::default(),
             messages: Default::default(),
             announcements: Vec::new(),
@@ -585,6 +593,9 @@ where
                 self.handle_closed_event(ev, layer_shell_id)
             }
             IcedLayerShellEvent::Window(window_event) => {
+                if matches!(window_event, LayerShellWindowEvent::DndLeft) {
+                    self.dropped_moves.extend(ev.take_dropped_move());
+                }
                 // Some events need to trigger a refresh to process the subscription message
                 let needs_refresh = self.handle_window_event(layer_shell_id, window_event);
                 if needs_refresh {
@@ -2622,6 +2633,9 @@ where
         #[cfg(feature = "a11y")]
         self.serve_a11y(ev);
 
+        // Cancelled on the way out unless the app takes it below.
+        let dropped = dropped_move::only(mem::take(&mut self.dropped_moves));
+
         if self.iced_events.is_empty() && self.messages.is_empty() {
             return;
         }
@@ -2706,12 +2720,14 @@ where
             let application = self.user_interfaces.invalidate_all();
 
             // Update application
-            update(
-                application,
-                &mut self.runtime,
-                &mut self.messages,
-                &mut self.waiting_layer_shell_actions,
-            );
+            dropped_move::offer(dropped, || {
+                update(
+                    application,
+                    &mut self.runtime,
+                    &mut self.messages,
+                    &mut self.waiting_layer_shell_actions,
+                );
+            });
 
             for (_, window) in self.window_manager.iter_mut() {
                 window.state.synchronize(application);
