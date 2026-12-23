@@ -2076,7 +2076,12 @@ where
             }
             LayershellCustomAction::SizeChange((width, height)) => {
                 ref_layer_shell_window!(ev, iced_id, layer_shell_id, layer_shell_window);
-                layer_shell_window.set_size((width, height));
+                if iced_id.is_some_and(|id| self.auto_size_max.contains_key(&id)) {
+                    layer_shell_window.set_size((width, height));
+                } else {
+                    let id = layer_shell_window.id();
+                    ev.resize(id, (width, height));
+                }
                 // Note: For auto-size windows, unhiding happens when we receive the resize event
                 // with the correct size (in handle_refresh_event)
             }
