@@ -735,6 +735,17 @@ impl<T> WindowState<T> {
         }
     }
 
+    /// Ends the repeat of the held key, for a keyboard that goes: its timer would take a press on
+    /// the next one for its own.
+    fn end_repeat(&mut self) {
+        let keyboard = self.keyboard_state.as_mut();
+        if let Some(token) = keyboard.and_then(|keyboard| keyboard.repeat_token.take()) {
+            self.to_remove_tokens.push(token);
+        }
+        self.repeat_delay = None;
+        self.repeat_due = None;
+    }
+
     /// Queues the repeat that is due, if its key is still held.
     fn push_due_repeat(&mut self) {
         if let Some(held) = self.repeat_due.take() {
@@ -927,6 +938,7 @@ impl<T: 'static> Dispatch<wl_seat::WlSeat, ()> for WindowState<T> {
         } = event
         {
             if capabilities.is_empty() && state.keyboard_state.is_some() {
+                state.end_repeat();
                 let keyboard = state.keyboard_state.take().unwrap();
                 drop(keyboard);
             }
@@ -934,6 +946,7 @@ impl<T: 'static> Dispatch<wl_seat::WlSeat, ()> for WindowState<T> {
                 if state.keyboard_state.is_none() {
                     state.keyboard_state = Some(KeyboardState::new(seat.get_keyboard(qh, ())));
                 } else {
+                    state.end_repeat();
                     let keyboard = state.keyboard_state.take().unwrap();
                     state.keyboard_state = Some(keyboard.update(seat, qh, ()));
                 }

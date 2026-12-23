@@ -411,3 +411,26 @@ fn a_keyboard_made_again_types_one_letter_and_repeats_as_asked() {
     let waited = repeated - pressed;
     assert!(waited >= DELAY, "repeated after {waited:?}");
 }
+
+#[test]
+fn a_key_held_as_its_keyboard_is_made_again_waits_the_whole_delay() {
+    let mut session = Session::start();
+    session.key(KeyState::Pressed);
+    assert_eq!(session.next().1, Seen::Press { repeat: false });
+    let half = Instant::now() + DELAY / 2;
+    while Instant::now() < half {
+        session.serve();
+    }
+    session.compositor.keyboard = None;
+    let seat = session.compositor.seat.clone().unwrap();
+    seat.capabilities(wl_seat::Capability::Keyboard);
+    session.until(|compositor| compositor.keyboard.is_some());
+
+    session.key(KeyState::Pressed);
+    let (pressed, first) = session.next();
+    assert_eq!(first, Seen::Press { repeat: false });
+    let (repeated, second) = session.next();
+    assert_eq!(second, Seen::Press { repeat: true });
+    let waited = repeated - pressed;
+    assert!(waited >= DELAY, "repeated after {waited:?}");
+}
