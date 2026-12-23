@@ -5175,12 +5175,10 @@ impl<T: 'static> Dispatch<wl_seat::WlSeat, ()> for WindowState<T> {
             capabilities: WEnum::Value(capabilities),
         } = event
         {
-            let mut keyboard_installing = true;
             if capabilities.contains(wl_seat::Capability::Keyboard) {
                 if state.keyboard_state.is_none() {
                     state.keyboard_state = Some(KeyboardState::new(seat.get_keyboard(qh, ())));
                 } else {
-                    keyboard_installing = false;
                     let keyboard = state.keyboard_state.take().unwrap();
                     state.keyboard_state = Some(keyboard.update(seat, qh, ()));
                     if let Some(surface_id) = state.keyboard_surface_id() {
@@ -5193,31 +5191,26 @@ impl<T: 'static> Dispatch<wl_seat::WlSeat, ()> for WindowState<T> {
             if capabilities.contains(wl_seat::Capability::Pointer) {
                 if state.pointer.is_none() {
                     state.pointer = Some(seat.get_pointer(qh, ()));
-                } else {
-                    let pointer = state.pointer.take().unwrap();
-                    if pointer.version() >= 3 {
-                        pointer.release();
-                    }
                 }
+            } else if let Some(pointer) = state.pointer.take()
+                && pointer.version() >= 3
+            {
+                pointer.release();
             }
             if capabilities.contains(wl_seat::Capability::Touch) {
                 if state.touch.is_none() {
                     state.touch = Some(seat.get_touch(qh, ()));
-                } else {
-                    let touch = state.touch.take().unwrap();
-                    if touch.version() >= 3 {
-                        touch.release();
-                    }
                 }
+            } else if let Some(touch) = state.touch.take()
+                && touch.version() >= 3
+            {
+                touch.release();
             }
-            if keyboard_installing {
-                let text_input = state
+            if state.text_input.is_none() {
+                state.text_input = state
                     .text_input_manager
                     .as_ref()
                     .map(|manager| manager.get_text_input(seat, qh, TextInputData::default()));
-                state.text_input = text_input;
-            } else if let Some(text_input) = state.text_input.take() {
-                text_input.destroy();
             }
         }
     }
@@ -10214,6 +10207,9 @@ mod output_removal_tests;
 
 #[cfg(test)]
 mod size_answer_tests;
+
+#[cfg(test)]
+mod seat_tests;
 
 #[cfg(test)]
 mod activation_token_tests;
