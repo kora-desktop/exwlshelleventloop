@@ -470,6 +470,30 @@ impl Shell {
             _ => None,
         }
     }
+
+    /// Whether a popup can open from this surface.
+    fn takes_popups(&self) -> bool {
+        !matches!(self, Self::InputPanel(_))
+    }
+
+    /// Make `surface` a popup that opens from this one. A layer surface names itself the
+    /// parent with a request of its own; a popup or a window is named as the popup is made.
+    fn open_popup<T: 'static>(
+        &self,
+        surface: &XdgSurface,
+        positioner: &XdgPositioner,
+        qh: &QueueHandle<WindowState<T>>,
+    ) -> XdgPopup {
+        let parent = match self {
+            Self::PopUp((_, parent)) | Self::XdgTopLevel((_, parent, _)) => Some(parent),
+            Self::LayerShell(_) | Self::InputPanel(_) => None,
+        };
+        let popup = surface.get_popup(parent, positioner, qh, ());
+        if let Self::LayerShell(layer) = self {
+            layer.get_popup(&popup);
+        }
+        popup
+    }
 }
 
 /// The state of if we can call a `present` for the window.
@@ -709,6 +733,11 @@ impl<T> WindowStateUnit<T> {
     /// for any other surface.
     pub fn layer_place(&self) -> Option<(Anchor, (i32, i32, i32, i32))> {
         matches!(self.shell, Shell::LayerShell(_)).then(|| self.layer_place.get())
+    }
+
+    /// The surface a popup opens from; `None` for any other surface.
+    fn opened_from(&self) -> Option<id::Id> {
+        self.popup_placement.as_ref().map(|place| place.parent)
     }
 
     /// A popup's parent, and where the compositor put the popup from the parent's origin
@@ -3703,8 +3732,9 @@ impl<T: 'static> WindowState<T> {
         true
     }
 
-    /// Mark the popups whose fade-out is over, and the popups of a surface being closed, for
-    /// closing. Returns what to close: popups before the surface they open from.
+    /// Mark the popups whose fade-out is over for closing, and return what to close: with
+    /// each surface go the popups opened from it, and theirs, each before its parent.
+    /// Destroying a popup while one opened from it lives is a protocol error.
     fn closing_order(&mut self) -> Vec<id::Id> {
         let now = Instant::now();
         for unit in &mut self.units {
@@ -3712,30 +3742,29 @@ impl<T: 'static> WindowState<T> {
                 unit.request_flag.close = true;
             }
         }
-        let closing: Vec<id::Id> = self
+        let mut order: Vec<id::Id> = self
             .units
             .iter()
             .filter(|unit| unit.request_flag.close)
             .map(WindowStateUnit::id)
             .collect();
-        let mut order: Vec<id::Id> = self
-            .units
-            .iter()
-            .filter(|unit| {
-                !unit.request_flag.close
-                    && unit
-                        .popup_placement
-                        .as_ref()
-                        .is_some_and(|p| closing.contains(&p.parent))
-            })
-            .map(WindowStateUnit::id)
-            .collect();
-        let (popups, others): (Vec<_>, Vec<_>) = closing
-            .into_iter()
-            .partition(|id| self.units.iter().any(|u| u.id == *id && u.is_popup()));
-        order.extend(popups);
-        order.extend(others);
+        let mut next = 0;
+        while let Some(parent) = order.get(next).copied() {
+            next += 1;
+            for unit in &self.units {
+                if unit.opened_from() == Some(parent) && !order.contains(&unit.id) {
+                    order.push(unit.id);
+                }
+            }
+        }
+        order.sort_by_key(|id| std::cmp::Reverse(self.popup_depth(*id)));
         order
+    }
+
+    /// How many surfaces the popup `id` is opened over; 0 for any other surface.
+    fn popup_depth(&self, id: id::Id) -> usize {
+        let parent = |id: &id::Id| self.units.iter().find(|unit| unit.id == *id)?.opened_from();
+        std::iter::successors(parent(&id), parent).count()
     }
 
     /// The next popup fade-out to end.
@@ -9436,8 +9465,9 @@ impl<T: 'static> WindowState<T> {
                                     let Some(index) = window_state
                                         .units
                                         .iter()
-                                        .position(|unit| !unit.is_popup() && unit.id == id)
+                                        .position(|unit| unit.id == id && unit.shell.takes_popups())
                                     else {
+                                        log::warn!("no surface {id:?} for a popup to open from");
                                         continue;
                                     };
                                     let wl_surface = wmcompositer.create_surface(&qh, ());
@@ -9456,15 +9486,12 @@ impl<T: 'static> WindowState<T> {
                                     let positioner = placement.positioner(&qh, (width, height));
                                     let wl_xdg_surface =
                                         wmbase.get_xdg_surface(&wl_surface, &qh, ());
-                                    let popup =
-                                        wl_xdg_surface.get_popup(None, &positioner, &qh, ());
+                                    let popup = window_state.units[index].shell.open_popup(
+                                        &wl_xdg_surface,
+                                        &positioner,
+                                        &qh,
+                                    );
                                     positioner.destroy();
-
-                                    let Shell::LayerShell(shell) = &window_state.units[index].shell
-                                    else {
-                                        unreachable!()
-                                    };
-                                    shell.get_popup(&popup);
 
                                     if grab
                                         && let Some(seat) = window_state.seat.as_ref() {
@@ -10215,6 +10242,9 @@ mod start_hidden_tests;
 
 #[cfg(test)]
 mod popup_fade_tests;
+
+#[cfg(test)]
+mod nested_popup_tests;
 
 #[cfg(test)]
 mod card_transition_tests;
