@@ -714,14 +714,22 @@ impl<T> WindowState<T> {
 
     /// The repeat timer went off for `held`. While a frame was drawn its release may have
     /// come and not been handled yet, so [`Self::push_due_repeat`] sends the repeat after that.
-    fn repeat_timer_fired(&mut self, held: KeyboardTokenState) -> TimeoutAction {
+    /// The next one is counted from when this one was due, so short frames do not slow the
+    /// repeats down. Those that a longer frame held up are left out, never sent in a burst.
+    fn repeat_timer_fired(
+        &mut self,
+        held: KeyboardTokenState,
+        due: Instant,
+        now: Instant,
+    ) -> TimeoutAction {
         let Some(keyboard_state) = self.keyboard_state.as_ref() else {
             return TimeoutAction::Drop;
         };
         match keyboard_state.repeat_info {
             RepeatInfo::Repeat { gap, .. } if keyboard_state.current_repeat == Some(held.key) => {
                 self.repeat_due = Some(held);
-                TimeoutAction::ToDuration(gap)
+                let next = due + gap;
+                TimeoutAction::ToInstant(if next > now { next } else { now + gap })
             }
             _ => TimeoutAction::Drop,
         }
@@ -1963,7 +1971,10 @@ impl<T: 'static> WindowState<T> {
                     keyboard_state.repeat_token = looph
                         .insert_source(
                             Timer::from_duration(held.delay),
-                            move |_, _, r_window_state| r_window_state.raw.repeat_timer_fired(held),
+                            move |due, _, r_window_state| {
+                                let state = &mut r_window_state.raw;
+                                state.repeat_timer_fired(held, due, Instant::now())
+                            },
                         )
                         .ok();
                 }
