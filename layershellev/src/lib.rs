@@ -540,6 +540,11 @@ impl<T> WindowStateUnitBuilder<T> {
                 becreated: Default::default(),
                 initial_refresh_sent: false,
                 unanswered_sizes: std::sync::atomic::AtomicU32::new(0),
+                drawn_size: None,
+                show_by: None,
+                size_ahead: None,
+                asked_size: None,
+                fell_short: false,
                 popup_placement: None,
                 popup_offset: None,
                 layer_place: std::cell::Cell::new((Anchor::empty(), (0, 0, 0, 0))),
@@ -708,6 +713,19 @@ pub struct WindowStateUnit<T> {
     configured: bool,
     /// Size requests whose answer is still on its way (see [`WindowStateUnit::size_answered`]).
     unanswered_sizes: std::sync::atomic::AtomicU32,
+    /// The size of the last picture drawn, `None` before the first.
+    drawn_size: Option<(u32, u32)>,
+    /// Shown by the client, but not yet to the compositor: it would show the last picture,
+    /// drawn at another size, so the picture at the new size goes first. It is shown at this
+    /// moment all the same when the compositor has not answered by then.
+    show_by: Option<Instant>,
+    /// Set while the surface is drawn at a size it asked for and the compositor has not
+    /// answered yet (see [`WindowState::resize`]).
+    size_ahead: Option<SizeAhead>,
+    /// The size [`WindowState::resize`] asked for last.
+    asked_size: Option<(u32, u32)>,
+    /// Whether the compositor gave another size than that one.
+    fell_short: bool,
     /// A popup's placement, for resizing it.
     popup_placement: Option<PopupPlacement>,
     /// Where the compositor put a popup, from its parent's origin.
@@ -1069,7 +1087,46 @@ impl<T> WindowStateUnit<T> {
         self.request_flag.refresh
     }
 
+    /// Whether the compositor will give this surface `size`, as far as a client can tell.
+    ///
+    /// It decides the length of a side the anchor stretches, and gives no more than its output
+    /// has. Room taken by other surfaces and a height cap are its own to know: the first size
+    /// they cut is drawn as asked, and after that the surface waits for the answers.
+    fn sets_size(&self, (width, height): (u32, u32)) -> bool {
+        let Some((anchor, _)) = self.layer_place() else {
+            return false;
+        };
+        let Some((most_width, most_height)) = self
+            .zxdgoutput
+            .as_ref()
+            .map(ZxdgOutputInfo::get_logical_size)
+        else {
+            return false;
+        };
+        let fits = |length: u32, most: i32| length > 0 && i64::from(length) <= i64::from(most);
+        self.configured
+            && !self.fell_short
+            && !anchor.contains(Anchor::Left | Anchor::Right)
+            && !anchor.contains(Anchor::Top | Anchor::Bottom)
+            && fits(width, most_width)
+            && fits(height, most_height)
+    }
+
+    /// Whether the next picture has the size asked for last.
+    fn size_known(&self) -> bool {
+        self.size_ahead.is_some() || self.size_answered()
+    }
+
+    /// Whether a show still waits for the size asked for.
+    fn show_held(&self) -> bool {
+        self.show_by
+            .is_some_and(|by| !self.size_known() && Instant::now() < by)
+    }
+
     fn should_refresh(&self) -> bool {
+        if self.show_held() {
+            return false;
+        }
         match self.request_flag.refresh {
             RefreshRequest::NextFrame => true,
             RefreshRequest::At(instant) => instant <= Instant::now(),
@@ -1089,6 +1146,7 @@ impl<T> WindowStateUnit<T> {
         }
         self.request_flag.refresh = RefreshRequest::Wait;
         self.present_available_state = PresentAvailableState::Taken;
+        self.drawn_size = Some(self.size);
         true
     }
 
@@ -3682,6 +3740,12 @@ impl<T: 'static> WindowState<T> {
                 _ => None,
             })
             .chain(self.next_fade_close().filter(|at| *at > now))
+            .chain(
+                self.units
+                    .iter()
+                    .filter_map(|unit| unit.show_by)
+                    .filter(|by| *by > now),
+            )
             .min()
     }
 
@@ -3782,6 +3846,13 @@ impl<T: 'static> WindowState<T> {
         // compositor round-trip confirms.
         self.hidden_surfaces.insert(surface_id);
 
+        // The compositor was never told of the show this takes back.
+        if let Some(unit) = self.unit_of_surface(surface)
+            && unit.show_by.take().is_some()
+        {
+            return;
+        }
+
         // Check if we already have a visibility controller for this surface
         if let Some(controller) = self.layer_surface_visibility_controllers.get(&surface_id) {
             controller.set_hidden();
@@ -3879,23 +3950,79 @@ impl<T: 'static> WindowState<T> {
         surface.commit();
     }
 
+    fn unit_of_surface(&mut self, surface: &WlSurface) -> Option<&mut WindowStateUnit<T>> {
+        self.units
+            .iter_mut()
+            .find(|unit| unit.wl_surface == *surface)
+    }
+
+    /// Gives a surface another size, and draws its next picture at it.
+    ///
+    /// Content for the new size drawn at the old one is cut or stretched, so a size the
+    /// surface sets itself is not waited for. One the compositor decides is: it is drawn when
+    /// the answer comes. A popup is resized as by [`WindowStateUnit::set_size`].
+    pub fn resize(&mut self, id: id::Id, size: (u32, u32)) {
+        let Some(unit) = self.get_mut_unit_with_id(id) else {
+            return;
+        };
+        unit.set_size(size);
+        unit.asked_size = Some(size);
+        unit.size_ahead = None;
+        if unit.sets_size(size) {
+            unit.size = size;
+            unit.size_ahead = Some(SizeAhead::default());
+            unit.request_refresh(RefreshRequest::NextFrame);
+        }
+    }
+
     /// Show a surface that was previously hidden
+    ///
+    /// One given another size meanwhile is shown once it is drawn at that size.
     pub fn show_surface(&mut self, surface: &WlSurface) {
         let surface_id = surface.id().protocol_id();
 
         // Track locally immediately so the timer wakes up without waiting
         // for the compositor round-trip.
-        self.hidden_surfaces.remove(&surface_id);
+        let was_hidden = self.hidden_surfaces.remove(&surface_id);
+        let can_hide = self.layer_surface_visibility_manager.is_some();
 
         // Request a refresh on the affected unit so the very next timer tick
         // renders a fresh frame, instead of waiting for the compositor's
         // visibility_changed round-trip to trigger one.
-        for unit in &mut self.units {
-            if unit.wl_surface.id().protocol_id() == surface_id {
-                unit.request_refresh(RefreshRequest::NextFrame);
-                break;
+        if let Some(unit) = self.unit_of_surface(surface) {
+            unit.request_refresh(RefreshRequest::NextFrame);
+            if can_hide && was_hidden && (!unit.size_known() || unit.drawn_size != Some(unit.size))
+            {
+                unit.show_by = Some(Instant::now() + SHOW_WAIT);
+            }
+            if unit.show_by.is_some() {
+                log::debug!("Surface {surface_id} is shown once drawn at its new size");
+                if let Some(ref conn) = self.connection {
+                    let _ = conn.flush();
+                }
+                return;
             }
         }
+        self.set_visible(surface);
+    }
+
+    /// Tells the compositor of the shows whose surface now has a picture at its size. One that
+    /// cannot draw yet is told too: a hidden surface may get no frame callback until it shows.
+    fn finish_shows(&mut self) {
+        let mut ready = Vec::new();
+        for unit in &mut self.units {
+            if unit.show_by.is_some() && !unit.show_held() {
+                unit.show_by = None;
+                ready.push(unit.wl_surface.clone());
+            }
+        }
+        for surface in ready {
+            self.set_visible(&surface);
+        }
+    }
+
+    fn set_visible(&mut self, surface: &WlSurface) {
+        let surface_id = surface.id().protocol_id();
 
         // Check if we have a visibility controller for this surface
         if let Some(controller) = self.layer_surface_visibility_controllers.get(&surface_id) {
@@ -6299,8 +6426,13 @@ impl<T> Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for WindowState<
                 let Some(unit_index) = unit_index else {
                     return;
                 };
-                state.units[unit_index].size = (width, height);
                 state.units[unit_index].configured = true;
+                if let Some(ahead) = &mut state.units[unit_index].size_ahead {
+                    // It may answer an earlier size, so the last answer counts.
+                    ahead.given = Some((width, height));
+                    return;
+                }
+                state.units[unit_index].size = (width, height);
 
                 state.units[unit_index].request_refresh(RefreshRequest::NextFrame);
             }
@@ -6732,9 +6864,19 @@ impl<T> Dispatch<zwp_text_input_v3::ZwpTextInputV3, TextInputData> for WindowSta
     }
 }
 
+/// How long a show waits for the answer to a new size (see [`WindowStateUnit::show_by`]).
+const SHOW_WAIT: Duration = Duration::from_millis(250);
+
 /// The `wl_display.sync` sent after a size request of the unit it names.
 #[derive(Debug, Clone, Copy)]
 struct SizeAnswer(id::Id);
+
+/// A size drawn before the compositor answers it.
+#[derive(Debug, Default)]
+struct SizeAhead {
+    /// The last size the compositor gave meanwhile.
+    given: Option<(u32, u32)>,
+}
 
 impl<T> Dispatch<WlCallback, SizeAnswer> for WindowState<T> {
     fn event(
@@ -6754,6 +6896,10 @@ impl<T> Dispatch<WlCallback, SizeAnswer> for WindowState<T> {
         let left = unit.unanswered_sizes.get_mut();
         *left = left.saturating_sub(1);
         if *left == 0 {
+            if let Some(SizeAhead { given: Some(given) }) = unit.size_ahead.take() {
+                unit.size = given;
+            }
+            unit.fell_short = unit.asked_size.is_some_and(|asked| asked != unit.size);
             unit.request_refresh(RefreshRequest::NextFrame);
         }
     }
@@ -7355,8 +7501,12 @@ impl<T: 'static>
             surface_id,
             visible
         );
-        // Authoritative update from compositor – overwrite optimistic local state.
-        if visible {
+        // Authoritative update from compositor – overwrite optimistic local state, but for the
+        // answer to an earlier hide that comes while the next show waits.
+        let show_waiting = state
+            .unit_of_surface(&data.surface)
+            .is_some_and(|unit| unit.show_by.is_some());
+        if visible || show_waiting {
             state.hidden_surfaces.remove(&surface_id);
         } else {
             state.hidden_surfaces.insert(surface_id);
@@ -8959,6 +9109,7 @@ impl<T: 'static> WindowState<T> {
                         window_state.units[idx].reset_present_slot();
                     }
                 }
+                window_state.finish_shows();
             })
             .expect("Failed to insert ping source");
 
@@ -9933,6 +10084,7 @@ impl<T: 'static> WindowState<T> {
                             window_state.units[idx].reset_present_slot();
                         }
                     }
+                    window_state.finish_shows();
 
                     // Messages queued during this pass (a surface to recreate)
                     // are for the next one; wait a little so a recreate that
@@ -10237,6 +10389,8 @@ mod shortcuts_inhibit_tests;
 #[cfg(test)]
 mod requested_surface_tests;
 
+#[cfg(test)]
+mod show_size_tests;
 #[cfg(test)]
 mod start_hidden_tests;
 
