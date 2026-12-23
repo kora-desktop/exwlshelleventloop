@@ -44,6 +44,7 @@ const QUIET: Duration = Duration::from_millis(1000);
 
 #[derive(Default)]
 struct Compositor {
+    seat: Option<WlSeat>,
     keyboard: Option<WlKeyboard>,
 }
 
@@ -105,7 +106,7 @@ silent!(
 
 impl GlobalDispatch<WlSeat, ()> for Compositor {
     fn bind(
-        _: &mut Self,
+        state: &mut Self,
         _: &DisplayHandle,
         _: &Client,
         resource: New<WlSeat>,
@@ -114,6 +115,7 @@ impl GlobalDispatch<WlSeat, ()> for Compositor {
     ) {
         let seat = data_init.init(resource, ());
         seat.capabilities(wl_seat::Capability::Keyboard);
+        state.seat = Some(seat);
     }
 }
 
@@ -334,6 +336,34 @@ fn a_press_and_release_that_wait_for_a_late_frame_give_one_letter() {
 #[test]
 fn a_held_key_repeats_after_the_delay_the_compositor_asks_for() {
     let mut session = Session::start();
+    session.key(KeyState::Pressed);
+    let (pressed, first) = session.next();
+    assert_eq!(first, Seen::Press { repeat: false });
+    let (repeated, second) = session.next();
+    assert_eq!(second, Seen::Press { repeat: true });
+    let waited = repeated - pressed;
+    assert!(waited >= DELAY, "repeated after {waited:?}");
+}
+
+#[test]
+fn a_keyboard_made_again_types_one_letter_and_repeats_as_asked() {
+    let mut session = Session::start();
+    session.press_before_a_late_frame();
+    let first = session.compositor.keyboard.take().unwrap();
+    let seat = session.compositor.seat.clone().unwrap();
+    seat.capabilities(wl_seat::Capability::Keyboard);
+    session.until(|compositor| compositor.keyboard.is_some());
+    assert_ne!(session.compositor.keyboard.as_ref(), Some(&first));
+    // The key held on the first keyboard went with it.
+    assert_eq!(session.rest(), []);
+
+    session.key(KeyState::Pressed);
+    session.key(KeyState::Released);
+    assert_eq!(
+        session.rest(),
+        [Seen::Press { repeat: false }, Seen::Release]
+    );
+
     session.key(KeyState::Pressed);
     let (pressed, first) = session.next();
     assert_eq!(first, Seen::Press { repeat: false });
