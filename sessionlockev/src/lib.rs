@@ -482,7 +482,7 @@ impl<T: 'static> WindowStateUnit<T> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct KeyboardTokenState {
     delay: Duration,
     key: u32,
@@ -517,6 +517,8 @@ pub struct WindowState<T> {
     // settings:
     to_remove_tokens: Vec<RegistrationToken>,
     repeat_delay: Option<KeyboardTokenState>,
+    /// The held key whose repeat timer went off, until the loop handled what was waiting.
+    repeat_due: Option<KeyboardTokenState>,
     closed_ids: Vec<id::Id>,
 
     /// Another pass was asked for after [`RETRY_DELAY`] (see [`WindowState::wake_soon`]).
@@ -647,6 +649,7 @@ impl<T> Default for WindowState<T> {
 
             to_remove_tokens: Vec::new(),
             repeat_delay: None,
+            repeat_due: None,
             closed_ids: Vec::new(),
             retry_requested: false,
             retry_timer: None,
@@ -707,6 +710,28 @@ impl<T> WindowState<T> {
             self.message.push((surface_id, event));
         }
         Some(keyboard_state.repeat_info)
+    }
+
+    /// The repeat timer went off for `held`. While a frame was drawn its release may have
+    /// come and not been handled yet, so [`Self::push_due_repeat`] sends the repeat after that.
+    fn repeat_timer_fired(&mut self, held: KeyboardTokenState) -> TimeoutAction {
+        let Some(keyboard_state) = self.keyboard_state.as_ref() else {
+            return TimeoutAction::Drop;
+        };
+        match keyboard_state.repeat_info {
+            RepeatInfo::Repeat { gap, .. } if keyboard_state.current_repeat == Some(held.key) => {
+                self.repeat_due = Some(held);
+                TimeoutAction::ToDuration(gap)
+            }
+            _ => TimeoutAction::Drop,
+        }
+    }
+
+    /// Queues the repeat that is due, if its key is still held.
+    fn push_due_repeat(&mut self) {
+        if let Some(held) = self.repeat_due.take() {
+            self.push_key_repeat(held.key, held.surface_id, held.pressed_state);
+        }
     }
 
     fn current_surface_id(&self) -> Option<id::Id> {
@@ -913,22 +938,20 @@ impl<T: 'static> Dispatch<wl_seat::WlSeat, ()> for WindowState<T> {
             if capabilities.contains(wl_seat::Capability::Pointer) {
                 if state.pointer.is_none() {
                     state.pointer = Some(seat.get_pointer(qh, ()));
-                } else {
-                    let pointer = state.pointer.take().unwrap();
-                    if pointer.version() >= 3 {
-                        pointer.release();
-                    }
                 }
+            } else if let Some(pointer) = state.pointer.take()
+                && pointer.version() >= 3
+            {
+                pointer.release();
             }
             if capabilities.contains(wl_seat::Capability::Touch) {
                 if state.touch.is_none() {
                     state.touch = Some(seat.get_touch(qh, ()));
-                } else {
-                    let touch = state.touch.take().unwrap();
-                    if touch.version() >= 3 {
-                        touch.release();
-                    }
                 }
+            } else if let Some(touch) = state.touch.take()
+                && touch.version() >= 3
+            {
+                touch.release();
             }
         }
     }
@@ -1023,6 +1046,8 @@ impl<T> Dispatch<wl_keyboard::WlKeyboard, ()> for WindowState<T> {
                         }
 
                         keyboard_state.current_repeat = Some(key);
+                        // It was for the press before this one.
+                        state.repeat_due = None;
 
                         if let Some(token) = keyboard_state.repeat_token.take() {
                             state.to_remove_tokens.push(token);
@@ -1522,7 +1547,9 @@ impl<T: 'static> WindowState<T> {
 
         let shm = globals.bind::<WlShm, _, _>(&qh, 1..=1, ())?;
         self.shm = Some(shm);
-        self.seat = Some(globals.bind::<WlSeat, _, _>(&qh, 1..=1, ())?);
+        // From version 4 the compositor sends its key repeat settings. Version 5 groups scroll
+        // events into frames, which the pointer code here does not do.
+        self.seat = Some(globals.bind::<WlSeat, _, _>(&qh, 1..=4, ())?);
 
         let cursor_manager = globals
             .bind::<WpCursorShapeManagerV1, _, _>(&qh, 1..=1, ())
@@ -1918,6 +1945,7 @@ impl<T: 'static> WindowState<T> {
                 // The Wayland source reads the socket when it has data; this
                 // dispatches what it read for the queue every object lives on.
                 let _ = event_queue_origin.dispatch_pending(window_state);
+                window_state.push_due_repeat();
                 let event_handler = &mut r_window_state.fun;
                 if process_window_state(window_state, event_handler) {
                     return;
@@ -1929,34 +1957,14 @@ impl<T: 'static> WindowState<T> {
                 window_state.to_remove_tokens.clear();
                 schedule_next_pass(window_state, looph, &waker);
 
-                if let Some(KeyboardTokenState {
-                    key,
-                    delay,
-                    surface_id,
-                    pressed_state,
-                }) = window_state.repeat_delay.take()
+                if let Some(held) = window_state.repeat_delay.take()
+                    && let Some(keyboard_state) = window_state.keyboard_state.as_mut()
                 {
-                    let timer = Timer::from_duration(delay);
-                    let keyboard_state = window_state.keyboard_state.as_mut().unwrap();
                     keyboard_state.repeat_token = looph
-                        .insert_source(timer, move |_, _, r_window_state| {
-                            let state = &mut r_window_state.raw;
-                            let event_handler = &mut r_window_state.fun;
-                            let Some(repeat_info) =
-                                state.push_key_repeat(key, surface_id, pressed_state)
-                            else {
-                                return TimeoutAction::Drop;
-                            };
-                            state.handle_event(
-                                &mut *event_handler,
-                                SessionLockEvent::NormalDispatch,
-                                None,
-                            );
-                            match repeat_info {
-                                RepeatInfo::Repeat { gap, .. } => TimeoutAction::ToDuration(gap),
-                                RepeatInfo::Disable => TimeoutAction::Drop,
-                            }
-                        })
+                        .insert_source(
+                            Timer::from_duration(held.delay),
+                            move |_, _, r_window_state| r_window_state.raw.repeat_timer_fired(held),
+                        )
                         .ok();
                 }
             })
@@ -2023,3 +2031,6 @@ fn set_cursor_shape<T: 'static>(
 
 #[cfg(test)]
 mod key_repeat_tests;
+
+#[cfg(test)]
+mod seat_tests;
