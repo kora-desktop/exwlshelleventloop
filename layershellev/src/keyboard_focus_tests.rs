@@ -1,5 +1,9 @@
-use super::{DispatchMessageInner, Shell, WindowState, WindowStateUnitBuilder, id, xkb_keyboard};
+use super::{
+    DispatchMessageInner, KeyboardTokenState, Shell, TimeoutAction, WindowState,
+    WindowStateUnitBuilder, id, xkb_keyboard,
+};
 use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
 use wayland_client::protocol::{wl_compositor::WlCompositor, wl_keyboard, wl_seat::WlSeat};
 use wayland_client::{Connection, Dispatch};
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::{
@@ -241,12 +245,12 @@ fn keys_follow_the_keyboard_focus_not_the_last_click() {
     );
 }
 
-#[test]
-fn a_held_key_repeats_as_a_repeat_not_as_a_new_press() {
+/// A pressed key and what its repeat timer holds. The socket keeps the connection open.
+fn a_held_key() -> (UnixStream, id::Id, WindowState<()>, KeyboardTokenState) {
     use std::io::Write;
     use wayland_client::WEnum;
 
-    let (socket, _peer) = UnixStream::pair().unwrap();
+    let (socket, peer) = UnixStream::pair().unwrap();
     let connection = Connection::from_socket(socket).unwrap();
     let queue = connection.new_event_queue::<WindowState<()>>();
     let qh = queue.handle();
@@ -326,11 +330,17 @@ fn a_held_key_repeats_as_a_repeat_not_as_a_new_press() {
             state: WEnum::Value(wl_keyboard::KeyState::Pressed),
         },
     );
-    // What the repeat timer runs each time it fires while the key is held.
     let held = state
         .repeat_delay
         .take()
         .expect("a held key arms the repeat");
+    (peer, id, state, held)
+}
+
+#[test]
+fn a_held_key_repeats_as_a_repeat_not_as_a_new_press() {
+    let (_peer, id, mut state, held) = a_held_key();
+    // What the repeat timer runs each time it fires while the key is held.
     for _ in 0..2 {
         assert!(
             state
@@ -352,4 +362,45 @@ fn a_held_key_repeats_as_a_repeat_not_as_a_new_press() {
         [(Some(id), false), (Some(id), true), (Some(id), true)],
         "the press, then its repeats"
     );
+}
+
+/// How many repeats of `held` each frame gives, when the frames take so many milliseconds.
+fn repeats(
+    state: &mut WindowState<()>,
+    held: KeyboardTokenState,
+    frames: impl IntoIterator<Item = u64>,
+) -> Vec<usize> {
+    let mut now = Instant::now();
+    let mut due = now + held.delay;
+    state.message.clear();
+    frames
+        .into_iter()
+        .map(|frame| {
+            now += Duration::from_millis(frame);
+            if due <= now {
+                let TimeoutAction::ToInstant(next) = state.repeat_timer_fired(held, due, now)
+                else {
+                    panic!("a held key goes on repeating");
+                };
+                due = next;
+            }
+            state.push_due_repeat();
+            state.message.drain(..).count()
+        })
+        .collect()
+}
+
+#[test]
+fn a_held_key_repeats_as_often_as_asked_while_frames_are_short() {
+    let (_peer, _, mut state, held) = a_held_key();
+    let given = repeats(&mut state, held, [30; 120]);
+    assert_eq!(given[..20].iter().sum::<usize>(), 1, "after the delay");
+    assert_eq!(given[20..].iter().sum::<usize>(), 3 * 25, "in 3 seconds");
+}
+
+#[test]
+fn a_long_frame_gives_one_repeat_not_a_burst() {
+    let (_peer, _, mut state, held) = a_held_key();
+    let given = repeats(&mut state, held, [600, 500, 30, 30]);
+    assert_eq!(given, [1, 1, 0, 1]);
 }
