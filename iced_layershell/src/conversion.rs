@@ -25,6 +25,50 @@ where
     (x.try_into().unwrap(), y.try_into().unwrap())
 }
 
+/// `rectangle` of a surface's widgets in the surface's own pixels, as the compositor counts them.
+pub(crate) fn surface_rectangle(
+    rectangle: iced_core::Rectangle,
+    application_scale_factor: f64,
+) -> iced_core::Rectangle {
+    rectangle * application_scale_factor as f32
+}
+
+/// How a drag's icon is drawn, so that it is as large as the widgets it came from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DragIconScale {
+    /// The pixels of the buffer to one of the surface, a whole number for `wl_surface`.
+    pub buffer: i32,
+    /// The pixels of the buffer to one of the icon's own layout.
+    pub draw: f32,
+}
+
+impl DragIconScale {
+    /// At least two pixels to one, as the drag may cross to a sharper output.
+    pub fn new(wayland_scale_factor: f64, application_scale_factor: f64) -> Self {
+        let buffer = wayland_scale_factor.ceil().max(2.0);
+        Self {
+            buffer: buffer as i32,
+            draw: (buffer * application_scale_factor) as f32,
+        }
+    }
+
+    /// The buffer for an icon laid out at `size`: whole surface pixels, as the protocol asks.
+    pub fn buffer_size(self, size: iced_core::Size) -> iced_core::Size<u32> {
+        let side = |length: f32| {
+            // An exact size may come out a hair above its whole number.
+            let pixels = (length * self.draw - 1e-3).ceil().max(1.0) as u32;
+            pixels.next_multiple_of(self.buffer as u32)
+        };
+        iced_core::Size::new(side(size.width), side(size.height))
+    }
+}
+
+/// Where the pointer holds a drag's icon, from the icon's layout to surface pixels.
+pub(crate) fn drag_hotspot((x, y): (i32, i32), application_scale_factor: f64) -> (i32, i32) {
+    let scale = |at: i32| (f64::from(at) * application_scale_factor).round() as i32;
+    (scale(x), scale(y))
+}
+
 /// The iced events for one surface event. As in winit, an enter is followed by a move to
 /// where the pointer entered, so an app learns where a still pointer is when a surface maps
 /// under it.
@@ -174,17 +218,16 @@ pub fn window_event(
         // until the drop, so hover carries an empty path (a highlight cue only);
         // the real paths arrive on `FileDropped`.
         LayerShellEvent::DndEntered { x, y, mime_types } => {
+            let (x, y) = scale_down((*x, *y), application_scale_factor);
             Some(IcedEvent::Dnd(iced_core::dnd::Event::Enter {
-                x: *x,
-                y: *y,
+                x,
+                y,
                 mime_types: mime_types.clone(),
             }))
         }
         LayerShellEvent::DndMotion { x, y } => {
-            Some(IcedEvent::Dnd(iced_core::dnd::Event::Motion {
-                x: *x,
-                y: *y,
-            }))
+            let (x, y) = scale_down((*x, *y), application_scale_factor);
+            Some(IcedEvent::Dnd(iced_core::dnd::Event::Motion { x, y }))
         }
         LayerShellEvent::DndLeft => Some(IcedEvent::Dnd(iced_core::dnd::Event::Leave)),
         LayerShellEvent::DndDrop => Some(IcedEvent::Dnd(iced_core::dnd::Event::Drop)),
@@ -423,6 +466,98 @@ mod scroll_tests {
                 delta: mouse::ScrollDelta::Pixels { x: -0.0, y: -2.0 },
             }))
         );
+    }
+}
+
+#[cfg(test)]
+mod dnd_tests {
+    use super::*;
+    use iced_core::dnd::Event as DndEvent;
+    use iced_core::{Point, Rectangle, Size};
+
+    #[test]
+    fn a_drag_follows_the_application_scale_like_the_cursor() {
+        for scale in [0.9, 1.0, 1.25] {
+            let (x, y) = (900.0, 45.0);
+            let convert = |event| window_event(&event, scale, ModifiersState::empty());
+            let Some(IcedEvent::Mouse(mouse::Event::CursorMoved { position })) =
+                convert(LayerShellEvent::CursorMoved { x, y })
+            else {
+                panic!("a cursor's move stays one");
+            };
+            assert_eq!(
+                position,
+                Point::new((900.0 / scale) as f32, (45.0 / scale) as f32)
+            );
+
+            let mime_types = vec!["text/uri-list".to_owned()];
+            let entered = convert(LayerShellEvent::DndEntered {
+                x,
+                y,
+                mime_types: mime_types.clone(),
+            });
+            let Some(IcedEvent::Dnd(DndEvent::Enter {
+                x: at_x,
+                y: at_y,
+                mime_types: offered,
+            })) = entered
+            else {
+                panic!("a drag's enter stays one");
+            };
+            assert_eq!(
+                Point::new(at_x as f32, at_y as f32),
+                position,
+                "enter at {scale}"
+            );
+            assert_eq!(offered, mime_types);
+
+            let Some(IcedEvent::Dnd(DndEvent::Motion { x: at_x, y: at_y })) =
+                convert(LayerShellEvent::DndMotion { x, y })
+            else {
+                panic!("a drag's motion stays one");
+            };
+            assert_eq!(
+                Point::new(at_x as f32, at_y as f32),
+                position,
+                "motion at {scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_drag_icon_is_as_large_as_the_widgets_it_came_from() {
+        for output in [1.0, 1.25, 1.5, 2.0, 2.5, 3.0] {
+            for application in [0.9, 1.0, 1.25, 1.5] {
+                let scale = DragIconScale::new(output, application);
+                assert!(f64::from(scale.buffer) >= output, "sharp at {output}");
+                let buffer = scale.buffer_size(Size::new(100.0, 41.0));
+                let whole = scale.buffer as u32;
+                assert_eq!((buffer.width % whole, buffer.height % whole), (0, 0));
+                let shown = Size::new(buffer.width / whole, buffer.height / whole);
+                let expected = Size::new(
+                    (100.0 * application).ceil() as u32,
+                    (41.0 * application).ceil() as u32,
+                );
+                assert_eq!(shown, expected, "at {output} and {application}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_pointer_holds_a_drag_icon_at_the_same_place_at_any_scale() {
+        assert_eq!(drag_hotspot((20, 30), 0.9), (18, 27));
+        assert_eq!(drag_hotspot((20, 30), 1.0), (20, 30));
+        assert_eq!(drag_hotspot((20, 30), 1.25), (25, 38));
+    }
+
+    #[test]
+    fn the_input_method_is_told_where_the_caret_is_on_the_surface() {
+        let caret = Rectangle::new(Point::new(200.0, 40.0), Size::new(2.0, 20.0));
+        assert_eq!(
+            surface_rectangle(caret, 1.5),
+            Rectangle::new(Point::new(300.0, 60.0), Size::new(3.0, 30.0))
+        );
+        assert_eq!(surface_rectangle(caret, 1.0), caret);
     }
 }
 
