@@ -735,6 +735,14 @@ pub enum IcedLayerShellEvent<Message> {
     NormalDispatch,
 }
 
+impl WindowEvent {
+    /// What the widgets of a surface drawn at `application_scale_factor` hear of this event.
+    /// Lets an app's tests put its widgets under a position the compositor sent.
+    pub fn to_iced(&self, application_scale_factor: f64) -> Vec<iced_core::Event> {
+        crate::conversion::window_events(self, application_scale_factor, ModifiersState::empty())
+    }
+}
+
 impl From<&DispatchMessage> for WindowEvent {
     fn from(value: &DispatchMessage) -> Self {
         match value {

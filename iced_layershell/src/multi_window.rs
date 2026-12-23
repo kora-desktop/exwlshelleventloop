@@ -2769,6 +2769,8 @@ where
                         &mut clipboard_requests,
                         c,
                         window.state.viewport(),
+                        window.state.wayland_scale_factor(),
+                        window.state.application_scale_factor(),
                         window.state.theme(),
                         window.state.text_color(),
                     );
@@ -2799,6 +2801,8 @@ where
                         &mut clipboard_requests,
                         c,
                         window.state.viewport(),
+                        window.state.wayland_scale_factor(),
+                        window.state.application_scale_factor(),
                         window.state.theme(),
                         window.state.text_color(),
                     );
@@ -2849,6 +2853,10 @@ where
 
                             if ime_flags.contains(ImeState::Update) {
                                 ev.set_ime_purpose(conversion::ime_purpose(purpose));
+                                let cursor = conversion::surface_rectangle(
+                                    cursor,
+                                    window.state.application_scale_factor(),
+                                );
                                 ev.set_ime_cursor_area(
                                     layershellev::dpi::LogicalPosition::new(cursor.x, cursor.y),
                                     layershellev::dpi::LogicalSize {
@@ -3109,11 +3117,13 @@ fn run_clipboard(
 
 /// Render any `DndIcon::Element` in the pending drag requests to pre-multiplied
 /// ARGB pixels (offscreen, via the compositor), mirroring iced_winit. After this,
-/// `run_clipboard` only sees `DndIcon::Pixels`.
+/// `run_clipboard` only sees `DndIcon::Pixels`, and the hotspot in surface pixels.
 fn resolve_dnd_icon_elements<P, C>(
     clipboard_requests: &mut iced_core::Clipboard,
     compositor: &mut C,
     viewport: &iced_graphics::Viewport,
+    wayland_scale_factor: f64,
+    application_scale_factor: f64,
     theme: &P::Theme,
     text_color: iced_core::Color,
 ) where
@@ -3122,7 +3132,7 @@ fn resolve_dnd_icon_elements<P, C>(
     P::Renderer: 'static,
 {
     for req in &mut clipboard_requests.dnd_requests {
-        let iced_core::dnd::Request::StartDrag { icon, .. } = req else {
+        let iced_core::dnd::Request::StartDrag { icon, hotspot, .. } = req else {
             continue;
         };
         if !matches!(icon, Some(iced_core::dnd::DndIcon::Element(_))) {
@@ -3136,7 +3146,8 @@ fn resolve_dnd_icon_elements<P, C>(
         };
 
         let mut icon_renderer = compositor.create_renderer();
-        let icon_scale = viewport.scale_factor().max(2.0);
+        let icon_scale =
+            conversion::DragIconScale::new(wayland_scale_factor, application_scale_factor);
         let lim = iced_core::layout::Limits::new(
             iced_core::Size::new(1.0, 1.0),
             iced_core::Size::new(
@@ -3157,11 +3168,8 @@ fn resolve_dnd_icon_elements<P, C>(
             iced_core::Length::Shrink,
             layout_node.size(),
         );
-        let physical = iced_core::Size::new(
-            (size.width * icon_scale).ceil() as u32,
-            (size.height * icon_scale).ceil() as u32,
-        );
-        let icon_viewport = iced_graphics::Viewport::with_physical_size(physical, icon_scale);
+        let physical = icon_scale.buffer_size(size);
+        let icon_viewport = iced_graphics::Viewport::with_physical_size(physical, icon_scale.draw);
         let mut ui = user_interface::UserInterface::build(
             element,
             size,
@@ -3187,8 +3195,9 @@ fn resolve_dnd_icon_elements<P, C>(
             width: icon_viewport.physical_width(),
             height: icon_viewport.physical_height(),
             pixels: bytes,
-            scale: icon_scale.ceil() as i32,
+            scale: icon_scale.buffer,
         });
+        *hotspot = hotspot.map(|at| conversion::drag_hotspot(at, application_scale_factor));
     }
 }
 
