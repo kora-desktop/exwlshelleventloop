@@ -2744,6 +2744,10 @@ where
             for action in actions {
                 self.handle_user_action(ev, action);
             }
+            if !self.messages.is_empty() {
+                // No event brings the loop back to them.
+                self.proxy.send_action(Action::Tick);
+            }
         } else {
             // A widget reported its tree outdated. Same deal: mark it and let the
             // refresh it already requested drive the one rebuild.
