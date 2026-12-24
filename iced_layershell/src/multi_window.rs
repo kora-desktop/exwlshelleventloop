@@ -57,6 +57,7 @@ use window_manager::Window;
 mod a11y;
 mod early_output_info;
 mod event_queue;
+mod ready;
 mod state;
 mod window_manager;
 
@@ -2725,13 +2726,8 @@ where
             let application = self.user_interfaces.invalidate_all();
 
             // Update application
-            dropped_move::offer(dropped, || {
-                update(
-                    application,
-                    &mut self.runtime,
-                    &mut self.messages,
-                    &mut self.waiting_layer_shell_actions,
-                );
+            let actions = dropped_move::offer(dropped, || {
+                update(application, &mut self.runtime, &mut self.messages)
             });
 
             for (_, window) in self.window_manager.iter_mut() {
@@ -2744,6 +2740,14 @@ where
                     .first()
                     .and_then(|window| theme::Base::palette(window.state.theme()))
             });
+
+            for action in actions {
+                self.handle_user_action(ev, action);
+            }
+            if !self.messages.is_empty() {
+                // No event brings the loop back to them.
+                self.proxy.send_action(Action::Tick);
+            }
         } else {
             // A widget reported its tree outdated. Same deal: mark it and let the
             // refresh it already requested drive the one rebuild.
@@ -2913,72 +2917,27 @@ where
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Hands the application its messages. What their tasks have ready comes back for
+/// the caller to run at once and in order, which also saves it a trip through the
+/// executor; the rest runs there.
 pub(crate) fn update<P: IcedProgram, E: Executor>(
     application: &mut Instance<P>,
     runtime: &mut MultiRuntime<E, P::Message>,
     messages: &mut Vec<P::Message>,
-    waiting_layer_shell_actions: &mut Vec<(Option<iced_core::window::Id>, LayershellCustomAction)>,
-) where
+) -> Vec<Action<P::Message>>
+where
     P::Theme: DefaultStyle,
-    P::Message: 'static + TryInto<LayershellCustomActionWithId, Error = P::Message>,
+    P::Message: 'static,
 {
-    let waker = futures::task::noop_waker();
-    let mut cx = std::task::Context::from_waker(&waker);
-
-    let pending: Vec<_> = std::mem::take(messages);
-    for message in pending {
+    let mut actions = Vec::new();
+    for message in mem::take(messages) {
         let task = runtime.enter(|| application.update(message));
-
-        if let Some(mut stream) = iced_runtime::task::into_stream(task) {
-            // Synchronously drain any immediately-ready actions from the
-            // task stream.  This is critical for `Task::done(msg)` which
-            // wraps `future::ready` — the single item resolves on first
-            // poll, so we can process it inline instead of spawning it on
-            // the async executor and waiting for a channel roundtrip.
-            //
-            // This eliminates ~16-250ms of latency for show/hide actions
-            // that would otherwise need to travel:
-            //   update() → tokio spawn → channel send → calloop dispatch
-            //
-            // We enter the runtime context so that any futures polled
-            // inline (e.g. zbus property caches) can access the Tokio
-            // reactor if needed.
-            loop {
-                match runtime.enter(|| stream.as_mut().poll_next(&mut cx)) {
-                    Poll::Ready(Some(action)) => {
-                        // Process immediately via run_action's Output path
-                        match action {
-                            Action::Output(msg) => match msg.try_into() {
-                                Ok(action) => {
-                                    let LayershellCustomActionWithId(id, action) = action;
-                                    waiting_layer_shell_actions.push((id, action));
-                                }
-                                Err(msg) => {
-                                    // Not a layer shell action — re-queue as message
-                                    messages.push(msg);
-                                }
-                            },
-                            other => {
-                                // Non-Output actions (clipboard, widget, window, etc.)
-                                // still need to go through the runtime since we don't
-                                // have all the context needed to handle them here.
-                                // Wrap it back into a stream for the runtime.
-                                let remaining = futures::stream::once(async move { other })
-                                    .chain(stream)
-                                    .boxed();
-                                runtime.run(remaining);
-                                break;
-                            }
-                        }
-                    }
-                    Poll::Ready(None) => break, // stream exhausted
-                    Poll::Pending => {
-                        // Async items remain — hand the rest to the runtime
-                        runtime.run(stream);
-                        break;
-                    }
-                }
+        if let Some(stream) = iced_runtime::task::into_stream(task) {
+            // Futures polled here may need the executor's reactor.
+            let (ready, rest) = runtime.enter(|| ready::take(stream));
+            actions.extend(ready);
+            if let Some(rest) = rest {
+                runtime.run(rest);
             }
         }
     }
@@ -2988,6 +2947,7 @@ pub(crate) fn update<P: IcedProgram, E: Executor>(
 
     iced_debug::subscriptions_tracked(recipes.len());
     runtime.track(recipes);
+    actions
 }
 
 /// The Wayland surface of the iced window `id`, if it is still shown.
