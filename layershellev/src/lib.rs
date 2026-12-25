@@ -3552,6 +3552,9 @@ impl<T: 'static> WindowState<T> {
         };
         // The compositor keeps it from here on, and does not say when it is let go of.
         self.buttons.clear();
+        if self.fingers.serial() == Some(serial) {
+            self.cancel_fingers();
+        }
         self.fingers.clear();
 
         let offered = DndSourceData {
@@ -5215,6 +5218,21 @@ impl<T> WindowState<T> {
             .map(|unit| unit.id())
     }
 
+    /// The fingers belong to the compositor from here on. What it still says of them, such as
+    /// where a drag is, is not for the surfaces under them.
+    fn cancel_fingers(&mut self) {
+        self.fingers.clear();
+        let mouse = self.active_surfaces.remove(&None);
+        for (finger, (_, surface)) in self.active_surfaces.drain() {
+            let Some(id) = finger else { continue };
+            let (x, y) = self.finger_locations.remove(&id).unwrap_or_default();
+            self.message
+                .push((surface, DispatchMessageInner::TouchCancel { id, x, y }));
+        }
+        self.active_surfaces
+            .extend(mouse.map(|surface| (None, surface)));
+    }
+
     pub fn is_mouse_surface(&self, surface_id: id::Id) -> bool {
         self.active_surfaces
             .get(&None)
@@ -5678,34 +5696,13 @@ impl<T> Dispatch<wl_touch::WlTouch, ()> for WindowState<T> {
                     },
                 ))
             }
-            wl_touch::Event::Cancel => {
-                state.fingers.clear();
-                let mut mouse_surface = None;
-                for (k, v) in state.active_surfaces.drain() {
-                    if let Some(id) = k {
-                        let (x, y) = state.finger_locations.remove(&id).unwrap_or_default();
-                        state
-                            .message
-                            .push((v.1, DispatchMessageInner::TouchCancel { id, x, y }));
-                    } else {
-                        // keep the surface of mouse.
-                        mouse_surface = Some(v);
-                    }
-                }
-                if let Some(mouse_surface) = mouse_surface {
-                    state.active_surfaces.insert(None, mouse_surface);
-                }
-            }
+            wl_touch::Event::Cancel => state.cancel_fingers(),
             wl_touch::Event::Up { serial, time, id } => {
                 state.fingers.release(&id);
-                let surface_id = state
-                    .active_surfaces
-                    .remove(&Some(id))
-                    .or_else(|| {
-                        log::warn!("finger[{id}] hasn't been down.");
-                        None
-                    })
-                    .and_then(|(_, id)| id);
+                let Some((_, surface_id)) = state.active_surfaces.remove(&Some(id)) else {
+                    log::debug!("finger[{id}] is not down, or a drag took it");
+                    return;
+                };
                 let (x, y) = state.finger_locations.remove(&id).unwrap_or_default();
                 state.message.push((
                     surface_id,
@@ -5719,14 +5716,10 @@ impl<T> Dispatch<wl_touch::WlTouch, ()> for WindowState<T> {
                 ));
             }
             wl_touch::Event::Motion { time, id, x, y } => {
-                let surface_id = state
-                    .active_surfaces
-                    .get(&Some(id))
-                    .or_else(|| {
-                        log::warn!("finger[{id}] hasn't been down.");
-                        None
-                    })
-                    .and_then(|(_, id)| *id);
+                let Some(&(_, surface_id)) = state.active_surfaces.get(&Some(id)) else {
+                    log::debug!("finger[{id}] is not down, or a drag took it");
+                    return;
+                };
                 state.finger_locations.insert(id, (x, y));
                 state.message.push((
                     surface_id,
