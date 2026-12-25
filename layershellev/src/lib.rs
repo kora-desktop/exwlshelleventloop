@@ -3485,6 +3485,25 @@ impl<T: 'static> WindowState<T> {
         self.dnd_reads_queued.retain(|read| read.offer != offer);
     }
 
+    /// The serial of the press that is held: the newest of a button's and a finger's.
+    fn held_serial(&self) -> Option<u32> {
+        newest(
+            self.buttons
+                .serial()
+                .into_iter()
+                .chain(self.fingers.serial()),
+        )
+    }
+
+    /// What a popup's grab is asked with: the press that is held, or else the last input. The
+    /// compositor ends the grab of one that another input than its own holds.
+    fn grab_serial(&self) -> u32 {
+        self.held_serial()
+            .or(self.last_input_serial)
+            .or(self.enter_serial)
+            .unwrap_or(0)
+    }
+
     /// Begin an outgoing Wayland drag-and-drop from the pointer-focused surface,
     /// offering `mime_types` with the parallel pre-serialized `data`, advertising
     /// the given DnD action `bits`. No custom drag icon for now — the compositor
@@ -3516,12 +3535,7 @@ impl<T: 'static> WindowState<T> {
             return self.refuse_drag("queue_handle not initialized");
         };
         // The compositor would refuse any other serial without a word.
-        let Some(serial) = newest(
-            self.buttons
-                .serial()
-                .into_iter()
-                .chain(self.fingers.serial()),
-        ) else {
+        let Some(serial) = self.held_serial() else {
             return self.refuse_drag("no button or finger is held");
         };
         // The compositor keeps it from here on, and does not say when it is let go of.
@@ -9677,7 +9691,7 @@ impl<T: 'static> WindowState<T> {
 
                                     if grab
                                         && let Some(seat) = window_state.seat.as_ref() {
-                                            popup.grab(seat, window_state.enter_serial.unwrap_or(0));
+                                            popup.grab(seat, window_state.grab_serial());
                                         }
 
                                     // Apply corner radius to popup surface if set

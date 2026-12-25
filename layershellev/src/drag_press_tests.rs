@@ -151,6 +151,26 @@ fn a_button_asks_with_its_press() {
 }
 
 #[test]
+fn a_popup_grabs_with_the_press_that_opens_it() {
+    let mut seat = Seat::new();
+    assert_eq!(seat.state.grab_serial(), 0);
+    seat.mouse(wl_pointer::Event::Enter {
+        serial: 5,
+        surface: seat.surface.clone(),
+        surface_x: 1.0,
+        surface_y: 1.0,
+    });
+    assert_eq!(seat.state.grab_serial(), 5);
+    seat.button(ButtonState::Pressed, 7);
+    assert_eq!(seat.state.grab_serial(), 7, "as the button goes down");
+    seat.button(ButtonState::Released, 8);
+    assert_eq!(seat.state.grab_serial(), 8, "as it comes up");
+    seat.finger_down(0, 9);
+    seat.finger_down(1, 10);
+    assert_eq!(seat.state.grab_serial(), 9, "the finger that began");
+}
+
+#[test]
 fn nothing_held_is_no_drag_and_the_surface_hears_it() {
     let mut seat = Seat::new();
     assert_eq!(seat.drag(), None);
