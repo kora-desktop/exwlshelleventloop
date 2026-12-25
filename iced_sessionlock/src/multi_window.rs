@@ -1024,6 +1024,14 @@ pub(crate) fn run_action<P, C, E: Executor>(
             }
             ev.request_refresh_all(RefreshRequest::NextFrame);
         }
+        Action::Tick => {
+            use iced_core::Renderer as _;
+
+            // What a worker finished or wants freed is not left until the next frame.
+            for (_, window) in window_manager.iter_mut() {
+                window.renderer.tick();
+            }
+        }
         _ => {}
     }
 }
