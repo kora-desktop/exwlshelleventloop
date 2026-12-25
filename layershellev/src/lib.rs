@@ -3495,13 +3495,25 @@ impl<T: 'static> WindowState<T> {
         )
     }
 
-    /// What a popup's grab is asked with: the press that is held, or else the last input. The
-    /// compositor ends the grab of one that another input than its own holds.
+    /// What a popup's grab is asked with: the press that is held, a button's before a finger's,
+    /// as the compositor compares it with what holds the pointer. With nothing held it is the
+    /// last input or the pointer's last enter, whichever came later: a popup that hovering
+    /// opens from another one loses the keyboard if both ask with one serial.
     fn grab_serial(&self) -> u32 {
-        self.held_serial()
-            .or(self.last_input_serial)
-            .or(self.enter_serial)
+        self.buttons
+            .serial()
+            .or(self.fingers.serial())
+            .or_else(|| newest(self.last_input_serial.into_iter().chain(self.enter_serial)))
             .unwrap_or(0)
+    }
+
+    /// Gives `popup` the grab. A drag that a finger asked for with the same press would become
+    /// the pointer's, and its lift would not end it, so that press has no say any more.
+    fn grab_popup(&mut self, popup: &XdgPopup) {
+        if let Some(seat) = self.seat.as_ref() {
+            popup.grab(seat, self.grab_serial());
+            self.fingers.spend();
+        }
     }
 
     /// Begin an outgoing Wayland drag-and-drop from the pointer-focused surface,
@@ -9689,10 +9701,9 @@ impl<T: 'static> WindowState<T> {
                                     );
                                     positioner.destroy();
 
-                                    if grab
-                                        && let Some(seat) = window_state.seat.as_ref() {
-                                            popup.grab(seat, window_state.grab_serial());
-                                        }
+                                    if grab {
+                                        window_state.grab_popup(&popup);
+                                    }
 
                                     // Apply corner radius to popup surface if set
                                     let surface_id = wl_surface.id().protocol_id();
