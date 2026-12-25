@@ -1,3 +1,4 @@
+mod pointer;
 mod state;
 use crate::{
     actions::UnLockAction, event::WindowEvent, multi_window::window_manager::WindowManager,
