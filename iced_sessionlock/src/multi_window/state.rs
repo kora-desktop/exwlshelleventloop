@@ -1,5 +1,5 @@
 use crate::{Appearance, DefaultStyle};
-use iced_core::{Color, Point, Size, mouse as IcedMouse, window};
+use iced_core::{Color, Size, mouse as IcedMouse, window};
 use iced_graphics::Viewport;
 use iced_program::Instance;
 use iced_program::Program;
@@ -8,6 +8,8 @@ use sessionlockev::keyboard::ModifiersState;
 use sessionlockev::reexport::wp_viewport::WpViewport;
 
 use crate::event::WindowEvent;
+
+use super::pointer::Pointer;
 
 pub struct State<P: Program>
 where
@@ -25,7 +27,7 @@ where
     default_theme: P::Theme,
     theme_mode: iced_core::theme::Mode,
     style: Appearance,
-    mouse_position: Option<Point>,
+    pointer: Pointer,
     modifiers: ModifiersState,
     wpviewport: WpViewport,
 }
@@ -70,7 +72,7 @@ where
             style,
             default_theme,
             theme_mode,
-            mouse_position: None,
+            pointer: Pointer::default(),
             modifiers: ModifiersState::default(),
             wpviewport,
         }
@@ -134,26 +136,16 @@ where
     }
 
     pub fn cursor(&self) -> IcedMouse::Cursor {
-        self.mouse_position
+        self.pointer
+            .position()
             .map(IcedMouse::Cursor::Available)
             .unwrap_or(IcedMouse::Cursor::Unavailable)
     }
 
     pub fn update(&mut self, event: &WindowEvent, application: &Instance<P>) {
+        self.pointer.update(event, self.application_scale_factor);
+
         match event {
-            WindowEvent::CursorLeft => {
-                self.mouse_position = None;
-            }
-            WindowEvent::CursorMoved { x, y }
-            | WindowEvent::CursorEnter { x, y }
-            | WindowEvent::TouchMotion { x, y, .. }
-            | WindowEvent::TouchDown { x, y, .. }
-            | WindowEvent::TouchUp { x, y, .. } => {
-                self.mouse_position = Some(Point::new(
-                    (*x / self.application_scale_factor) as f32,
-                    (*y / self.application_scale_factor) as f32,
-                ));
-            }
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = *modifiers;
             }
