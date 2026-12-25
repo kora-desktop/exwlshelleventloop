@@ -57,6 +57,7 @@ use window_manager::Window;
 mod a11y;
 mod early_output_info;
 mod event_queue;
+mod pointer;
 mod ready;
 mod state;
 mod window_manager;
@@ -2455,7 +2456,7 @@ where
                     return;
                 };
 
-                let Some(point) = window.state.mouse_position() else {
+                let Some(point) = window.state.pointer_position() else {
                     return;
                 };
 
@@ -2895,7 +2896,7 @@ where
                     // created windows (e.g. popups) that have no cursor would
                     // override the cursor shape set by the window the pointer
                     // is really on, because they share the same wl_pointer.
-                    if window.state.mouse_position().is_some() {
+                    if window.state.pointer_position().is_some() {
                         tracing::trace!(
                             "Cursor shape changing for window {:?}: {:?} -> {:?}",
                             window.id,

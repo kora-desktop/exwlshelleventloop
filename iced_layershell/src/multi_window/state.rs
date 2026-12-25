@@ -6,10 +6,12 @@ use layershellev::keyboard::ModifiersState;
 use layershellev::reexport::wp_viewport::WpViewport;
 use layershellev::reexport::xdg_toplevel::XdgToplevel;
 
+use super::pointer::Pointer;
 use crate::event::WindowEvent;
 use iced_core::window;
 use iced_program::Instance;
 use iced_program::Program;
+
 pub struct State<P: Program>
 where
     P::Theme: DefaultStyle,
@@ -26,7 +28,7 @@ where
     theme_mode: iced_core::theme::Mode,
     default_theme: P::Theme,
     style: Appearance,
-    mouse_position: Option<Point>,
+    pointer: Pointer,
     modifiers: ModifiersState,
     wpviewport: WpViewport,
     toplevel: Option<XdgToplevel>,
@@ -87,7 +89,7 @@ where
             theme,
             default_theme,
             style,
-            mouse_position: None,
+            pointer: Pointer::default(),
             modifiers: ModifiersState::default(),
             wpviewport,
             toplevel,
@@ -158,40 +160,31 @@ where
     /// compositor's pointer doesn't move.
     #[cfg(any(feature = "a11y", all(feature = "automation", target_os = "linux")))]
     pub fn place_cursor(&mut self, position: Point) {
-        self.mouse_position = Some(position);
+        self.pointer = Pointer::mouse(position);
     }
 
     /// Forgets the cursor the automation door placed, as when a pointer leaves.
     #[cfg(all(feature = "automation", target_os = "linux"))]
     pub fn clear_cursor(&mut self) {
-        self.mouse_position = None;
+        self.pointer = Pointer::default();
     }
 
-    pub fn mouse_position(&self) -> Option<&Point> {
-        self.mouse_position.as_ref()
+    /// Where the mouse or the finger is, whichever was used last.
+    pub fn pointer_position(&self) -> Option<Point> {
+        self.pointer.position()
     }
 
     pub fn cursor(&self) -> IcedMouse::Cursor {
-        self.mouse_position
+        self.pointer
+            .position()
             .map(IcedMouse::Cursor::Available)
             .unwrap_or(IcedMouse::Cursor::Unavailable)
     }
 
     pub fn update(&mut self, event: &WindowEvent, application: &Instance<P>) {
+        self.pointer.update(event, self.application_scale_factor);
+
         match event {
-            WindowEvent::CursorLeft => {
-                self.mouse_position = None;
-            }
-            WindowEvent::CursorMoved { x, y }
-            | WindowEvent::CursorEnter { x, y }
-            | WindowEvent::TouchMotion { x, y, .. }
-            | WindowEvent::TouchDown { x, y, .. }
-            | WindowEvent::TouchUp { x, y, .. } => {
-                self.mouse_position = Some(Point::new(
-                    (*x / self.application_scale_factor) as f32,
-                    (*y / self.application_scale_factor) as f32,
-                ));
-            }
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = *modifiers;
             }

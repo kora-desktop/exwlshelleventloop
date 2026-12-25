@@ -121,8 +121,10 @@ pub use waycrate_xkbkeycode::xkb_keyboard;
 mod activation_token;
 mod dnd_read;
 mod dropped_move;
+mod held;
 pub use activation_token::ActivationTokenReply;
 pub use dropped_move::DroppedMove;
+use held::{Held, newest};
 pub mod adaptive_foreground;
 pub mod background_effect;
 pub mod blur;
@@ -1460,8 +1462,10 @@ pub struct WindowState<T> {
     app_finished_moves: bool,
     /// The move dropped last, until the app takes it.
     dropped_move: Option<DroppedMove>,
-    /// Serial of the most recent pointer button press (required by `start_drag`).
-    last_button_serial: Option<u32>,
+    /// The pointer's buttons and the fingers that are down: `start_drag` needs the
+    /// press it comes from.
+    buttons: Held<u32>,
+    fingers: Held<i32>,
     /// Serial of the latest user input (a pointer button, key or touch): what
     /// an activation token is asked against.
     last_input_serial: Option<u32>,
@@ -3481,11 +3485,45 @@ impl<T: 'static> WindowState<T> {
         self.dnd_reads_queued.retain(|read| read.offer != offer);
     }
 
+    /// The serial of the press that is held: the newest of a button's and a finger's.
+    fn held_serial(&self) -> Option<u32> {
+        newest(
+            self.buttons
+                .serial()
+                .into_iter()
+                .chain(self.fingers.serial()),
+        )
+    }
+
+    /// What a popup's grab is asked with: the press that is held, a button's before a finger's,
+    /// as the compositor compares it with what holds the pointer. With nothing held it is the
+    /// last input or the pointer's last enter, whichever came later: a popup that hovering
+    /// opens from another one loses the keyboard if both ask with one serial.
+    fn grab_serial(&self) -> u32 {
+        self.buttons
+            .serial()
+            .or(self.fingers.serial())
+            .or_else(|| newest(self.last_input_serial.into_iter().chain(self.enter_serial)))
+            .unwrap_or(0)
+    }
+
+    /// Gives `popup` the grab. A drag that a finger asked for with the same press would become
+    /// the pointer's, and its lift would not end it, so that press has no say any more.
+    fn grab_popup(&mut self, popup: &XdgPopup) {
+        if let Some(seat) = self.seat.as_ref() {
+            popup.grab(seat, self.grab_serial());
+            self.fingers.spend();
+        }
+    }
+
     /// Begin an outgoing Wayland drag-and-drop from the pointer-focused surface,
     /// offering `mime_types` with the parallel pre-serialized `data`, advertising
     /// the given DnD action `bits`. No custom drag icon for now — the compositor
     /// renders its default. Source-side completion events route back to that
     /// surface so the app can finish the operation.
+    ///
+    /// Needs a button or a finger that is held. Without one, or when the drag can't
+    /// begin for another reason, the surface hears `DndSourceCancelled`.
     pub fn start_drag(
         &mut self,
         mime_types: Vec<String>,
@@ -3497,28 +3535,24 @@ impl<T: 'static> WindowState<T> {
         T: 'static,
     {
         let Some(surface) = self.current_surface.clone() else {
-            log::warn!(target: "kcopy_dnd", "start_drag: no focused surface");
-            return;
+            return self.refuse_drag("no focused surface");
         };
         let Some(manager) = self.data_device_manager.clone() else {
-            log::warn!(target: "kcopy_dnd", "start_drag: no data_device_manager");
-            return;
+            return self.refuse_drag("no data_device_manager");
         };
         let Some(device) = self.data_device.clone() else {
-            log::warn!(target: "kcopy_dnd", "start_drag: no data_device");
-            return;
+            return self.refuse_drag("no data_device");
         };
-        let Some(serial) = self.last_button_serial else {
-            log::warn!(target: "kcopy_dnd", "start_drag: no button serial yet");
-            return;
+        let Some(qh) = self.queue_handle.clone() else {
+            return self.refuse_drag("queue_handle not initialized");
         };
-        let qh = match self.queue_handle.as_ref() {
-            Some(qh) => qh.clone(),
-            None => {
-                log::warn!(target: "kcopy_dnd", "start_drag: queue_handle not initialized");
-                return;
-            }
+        // The compositor would refuse any other serial without a word.
+        let Some(serial) = self.held_serial() else {
+            return self.refuse_drag("no button or finger is held");
         };
+        // The compositor keeps it from here on, and does not say when it is let go of.
+        self.buttons.clear();
+        self.fingers.clear();
 
         let offered = DndSourceData {
             mime_types: mime_types.clone(),
@@ -3557,6 +3591,14 @@ impl<T: 'static> WindowState<T> {
                 res.surface.commit();
             }
         }
+    }
+
+    /// The drag can't begin: its surface hears the end of it, as of one that did.
+    fn refuse_drag(&mut self, why: &str) {
+        log::warn!(target: "kcopy_dnd", "start_drag: {why}");
+        let surface = self.current_surface_id();
+        self.message
+            .push((surface, DispatchMessageInner::DndSourceCancelled));
     }
 
     /// Redraw the icon of the drag in flight, keeping where it sits under the
@@ -4906,7 +4948,8 @@ impl<T> Default for WindowState<T> {
             dnd_source: None,
             app_finished_moves: false,
             dropped_move: None,
-            last_button_serial: None,
+            buttons: Held::default(),
+            fingers: Held::default(),
             last_input_serial: None,
             dnd_icon: None,
             cached_compositor: None,
@@ -5364,6 +5407,12 @@ impl<T: 'static> Dispatch<wl_seat::WlSeat, ()> for WindowState<T> {
                     }
                 }
             }
+            if !capabilities.contains(wl_seat::Capability::Pointer) {
+                state.buttons.clear();
+            }
+            if !capabilities.contains(wl_seat::Capability::Touch) {
+                state.fingers.clear();
+            }
             if capabilities.contains(wl_seat::Capability::Pointer) {
                 if state.pointer.is_none() {
                     state.pointer = Some(seat.get_pointer(qh, ()));
@@ -5611,6 +5660,7 @@ impl<T> Dispatch<wl_touch::WlTouch, ()> for WindowState<T> {
                 y,
             } => {
                 state.last_input_serial = Some(serial);
+                state.fingers.press(id, serial);
                 state.finger_locations.insert(id, (x, y));
                 let surface_id = state.get_id_from_surface(&surface);
                 state
@@ -5629,6 +5679,7 @@ impl<T> Dispatch<wl_touch::WlTouch, ()> for WindowState<T> {
                 ))
             }
             wl_touch::Event::Cancel => {
+                state.fingers.clear();
                 let mut mouse_surface = None;
                 for (k, v) in state.active_surfaces.drain() {
                     if let Some(id) = k {
@@ -5646,6 +5697,7 @@ impl<T> Dispatch<wl_touch::WlTouch, ()> for WindowState<T> {
                 }
             }
             wl_touch::Event::Up { serial, time, id } => {
+                state.fingers.release(&id);
                 let surface_id = state
                     .active_surfaces
                     .remove(&Some(id))
@@ -5799,9 +5851,12 @@ impl<T> Dispatch<wl_pointer::WlPointer, ()> for WindowState<T> {
                 button,
                 time,
             } => {
-                // Remember the press serial — `wl_data_device.start_drag` needs the
-                // serial of the input event that began the drag.
-                state.last_button_serial = Some(serial);
+                match btnstate {
+                    WEnum::Value(wl_pointer::ButtonState::Pressed) => {
+                        state.buttons.press(button, serial)
+                    }
+                    _ => state.buttons.release(&button),
+                }
                 state.last_input_serial = Some(serial);
                 let mouse_surface = mouse_surface.cloned();
                 state.update_current_surface(mouse_surface);
@@ -5816,6 +5871,8 @@ impl<T> Dispatch<wl_pointer::WlPointer, ()> for WindowState<T> {
                 ));
             }
             wl_pointer::Event::Leave { .. } => {
+                // The pointer leaves nothing while a button is held but for a drag.
+                state.buttons.clear();
                 let surface_id = state
                     .active_surfaces
                     .remove(&None)
@@ -9644,10 +9701,9 @@ impl<T: 'static> WindowState<T> {
                                     );
                                     positioner.destroy();
 
-                                    if grab
-                                        && let Some(seat) = window_state.seat.as_ref() {
-                                            popup.grab(seat, window_state.enter_serial.unwrap_or(0));
-                                        }
+                                    if grab {
+                                        window_state.grab_popup(&popup);
+                                    }
 
                                     // Apply corner radius to popup surface if set
                                     let surface_id = wl_surface.id().protocol_id();
@@ -10373,6 +10429,9 @@ fn set_cursor_shape<T: 'static>(
 
 #[cfg(test)]
 mod cursor_tests;
+
+#[cfg(test)]
+mod drag_press_tests;
 
 #[cfg(test)]
 mod keyboard_focus_tests;
