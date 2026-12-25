@@ -10,6 +10,7 @@ use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::protocol::wl_touch::{self, WlTouch};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
+use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
 
 const LEFT: u32 = 0x110;
 
@@ -21,6 +22,7 @@ struct Seat {
     pointer: WlPointer,
     touch: WlTouch,
     surface: WlSurface,
+    wm_base: XdgWmBase,
     device: u32,
 }
 
@@ -35,6 +37,7 @@ impl Seat {
         let seat = registry.bind::<WlSeat, _, _>(1, 7, &qh, ());
         let manager = registry.bind::<WlDataDeviceManager, _, _>(2, 3, &qh, ());
         let compositor = registry.bind::<WlCompositor, _, _>(3, 4, &qh, ());
+        let wm_base = registry.bind::<XdgWmBase, _, _>(4, 6, &qh, ());
         let surface = compositor.create_surface(&qh, ());
         let device = manager.get_data_device(&seat, &qh, ());
         let mut state = WindowState::<()>::new("drag-press-test");
@@ -42,12 +45,14 @@ impl Seat {
         state.data_device_manager = Some(manager);
         state.data_device = Some(device.clone());
         state.current_surface = Some(surface.clone());
+        state.seat = Some(seat.clone());
         Self {
             state,
             peer,
             pointer: seat.get_pointer(&qh, ()),
             touch: seat.get_touch(&qh, ()),
             surface,
+            wm_base,
             device: device.id().protocol_id(),
             connection,
             qh,
@@ -104,6 +109,29 @@ impl Seat {
         });
     }
 
+    fn mouse_enters(&mut self, serial: u32) {
+        self.mouse(wl_pointer::Event::Enter {
+            serial,
+            surface: self.surface.clone(),
+            surface_x: 1.0,
+            surface_y: 1.0,
+        });
+    }
+
+    /// Opens a popup that grabs: the serial it asks with.
+    fn popup(&mut self) -> u32 {
+        let surface = self.wm_base.get_xdg_surface(&self.surface, &self.qh, ());
+        let positioner = self.wm_base.create_positioner(&self.qh, ());
+        let popup = surface.get_popup(None, &positioner, &self.qh, ());
+        self.state.grab_popup(&popup);
+        self.connection.flush().unwrap();
+        let grab = (popup.id().protocol_id(), 1);
+        let asked = requests(&mut self.peer)
+            .into_iter()
+            .find(|(object, opcode, _)| (*object, *opcode) == grab);
+        asked.unwrap().2[1]
+    }
+
     /// Asks for a drag: the serial it was asked for with, or `None` when the surface heard
     /// its end instead.
     fn drag(&mut self) -> Option<u32> {
@@ -153,21 +181,59 @@ fn a_button_asks_with_its_press() {
 #[test]
 fn a_popup_grabs_with_the_press_that_opens_it() {
     let mut seat = Seat::new();
-    assert_eq!(seat.state.grab_serial(), 0);
-    seat.mouse(wl_pointer::Event::Enter {
-        serial: 5,
-        surface: seat.surface.clone(),
-        surface_x: 1.0,
-        surface_y: 1.0,
-    });
-    assert_eq!(seat.state.grab_serial(), 5);
+    assert_eq!(seat.popup(), 0);
+    seat.mouse_enters(5);
+    assert_eq!(seat.popup(), 5);
     seat.button(ButtonState::Pressed, 7);
-    assert_eq!(seat.state.grab_serial(), 7, "as the button goes down");
+    assert_eq!(seat.popup(), 7, "as the button goes down");
     seat.button(ButtonState::Released, 8);
-    assert_eq!(seat.state.grab_serial(), 8, "as it comes up");
+    assert_eq!(seat.popup(), 8, "as it comes up");
     seat.finger_down(0, 9);
     seat.finger_down(1, 10);
-    assert_eq!(seat.state.grab_serial(), 9, "the finger that began");
+    assert_eq!(seat.popup(), 9, "the finger that began");
+}
+
+#[test]
+fn a_popup_that_hovering_opens_asks_with_a_serial_of_its_own() {
+    let mut seat = Seat::new();
+    seat.mouse_enters(5);
+    seat.button(ButtonState::Pressed, 7);
+    seat.button(ButtonState::Released, 8);
+    assert_eq!(seat.popup(), 8);
+    seat.mouse_enters(9);
+    assert_eq!(seat.popup(), 9, "from a row of the first");
+}
+
+#[test]
+fn a_popup_asks_with_the_held_button_before_a_finger() {
+    let mut seat = Seat::new();
+    seat.button(ButtonState::Pressed, 7);
+    seat.finger_down(0, 9);
+    assert_eq!(seat.popup(), 7);
+}
+
+#[test]
+fn a_finger_that_opened_a_popup_starts_no_drag() {
+    let mut seat = Seat::new();
+    seat.button(ButtonState::Pressed, 7);
+    seat.button(ButtonState::Released, 8);
+    seat.finger_down(0, 9);
+    assert_eq!(seat.popup(), 9, "a long press");
+    assert_eq!(
+        seat.drag(),
+        None,
+        "the pointer would have it, which no lift ends"
+    );
+    seat.finger_down(1, 10);
+    assert_eq!(
+        seat.drag(),
+        None,
+        "the compositor still goes by the first finger"
+    );
+    seat.finger_up(0, 11);
+    seat.finger_up(1, 12);
+    seat.finger_down(0, 13);
+    assert_eq!(seat.drag(), Some(13));
 }
 
 #[test]
