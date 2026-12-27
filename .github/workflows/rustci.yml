@@ -10,6 +10,9 @@ on:
 concurrency:
     group: ${{ github.ref }}
     cancel-in-progress: true
+env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
 jobs:
     build:
         name: Build Binary
@@ -17,12 +20,17 @@ jobs:
         container:
           image: archlinux:latest
         steps:
+            # git and jq are for the sign-in to our private repositories below
+            - name: Install Deps
+              run: pacman -Syu --noconfirm base-devel git jq libxkbcommon pango wayland
             - uses: actions/checkout@v6
+            - uses: kora-desktop/ci-actions/git-auth@v1
+              with:
+                client-id: ${{ vars.CI_APP_CLIENT_ID }}
+                private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
             - uses: dtolnay/rust-toolchain@stable
               with:
                 components: clippy rustfmt
-            - name: Install Deps
-              run: pacman -Syu --noconfirm base-devel libxkbcommon pango wayland
             - name: Run fmt check
               run: cargo fmt --all -- --check
             - name: Run clippy check
@@ -47,12 +55,17 @@ jobs:
         container:
           image: archlinux:latest
         steps:
+            # git and jq are for the sign-in to our private repositories below
+            - name: Install Deps
+              run: pacman -Syu --noconfirm base-devel git jq libxkbcommon pango wayland
             - uses: actions/checkout@v6
+            - uses: kora-desktop/ci-actions/git-auth@v1
+              with:
+                client-id: ${{ vars.CI_APP_CLIENT_ID }}
+                private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
             - uses: dtolnay/rust-toolchain@stable
               with:
                 components: clippy rustfmt
-            - name: Install Deps
-              run: pacman -Syu --noconfirm base-devel libxkbcommon pango wayland
             - name: Obtain crates.io token
               uses: rust-lang/crates-io-auth-action@b7e9a28eded4986ec6b1fa40eeee8f8f165559ec # v1.0.3
               id: auth
