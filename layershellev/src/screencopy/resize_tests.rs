@@ -295,7 +295,7 @@ impl ScreencopyHandler for Client {
         &self,
         _: u32,
     ) -> Option<&wayland_protocols::ext::workspace::v1::client::ext_workspace_handle_v1::ExtWorkspaceHandleV1>
-    {
+{
         None
     }
 }
