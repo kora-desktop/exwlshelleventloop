@@ -120,6 +120,7 @@ pub use waycrate_xkbkeycode::xkb_keyboard;
 
 mod activation_token;
 mod dnd_read;
+mod dnd_write;
 mod dropped_move;
 mod held;
 pub use activation_token::ActivationTokenReply;
@@ -6363,7 +6364,6 @@ impl<T: 'static> Dispatch<WlDataSource, DndSourceData> for WindowState<T> {
         _conn: &Connection,
         _qh: &wayland_client::QueueHandle<Self>,
     ) {
-        use std::os::fd::{AsRawFd, FromRawFd};
         let origin = state.dnd_source_origin;
         // The end of a drag that a later one has replaced: nothing here is its.
         let current = state
@@ -6371,16 +6371,13 @@ impl<T: 'static> Dispatch<WlDataSource, DndSourceData> for WindowState<T> {
             .as_ref()
             .is_some_and(|(id, _)| *id == source.id());
         match event {
-            // The destination asked for the data for `mime_type` — write our
-            // pre-serialized blob to the fd. We must NOT close the fd here
-            // (wayland-client owns it and closes it after this callback).
+            // The destination asked for the data for `mime_type`.
             wl_data_source::Event::Send { mime_type, fd } => {
                 if let Some(idx) = data.mime_types.iter().position(|m| m == &mime_type)
                     && let Some(blob) = data.data.get(idx)
+                    && let Err(e) = dnd_write::give(fd, blob)
                 {
-                    let mut file = unsafe { std::fs::File::from_raw_fd(fd.as_raw_fd()) };
-                    let _ = std::io::Write::write_all(&mut file, blob);
-                    std::mem::forget(file);
+                    log::warn!("the data of a drag was not given: {e}");
                 }
             }
             wl_data_source::Event::Cancelled | wl_data_source::Event::DndFinished if !current => {
