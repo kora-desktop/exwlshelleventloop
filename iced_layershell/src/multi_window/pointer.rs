@@ -15,6 +15,8 @@ pub struct Pointer {
     finger: Option<Point<f64>>,
     /// How many of the mouse's buttons are down.
     held: u8,
+    /// Put here for input the compositor did not send, whose presses are not counted in `held`.
+    placed: bool,
 }
 
 impl Pointer {
@@ -23,6 +25,7 @@ impl Pointer {
         let on_surface = |at: f32| f64::from(at) * scale_factor;
         Self {
             mouse: Some(Point::new(on_surface(at.x), on_surface(at.y))),
+            placed: true,
             ..Self::default()
         }
     }
@@ -40,6 +43,7 @@ impl Pointer {
             WindowEvent::CursorMoved { x, y } => {
                 self.mouse = at(x, y);
                 self.finger = None;
+                self.placed = false;
             }
             WindowEvent::CursorLeft => *self = Self::default(),
             WindowEvent::TouchDown { x, y, .. }
@@ -72,7 +76,7 @@ impl Pointer {
     /// chase its own change if it heard of a move with each.
     pub fn at_rest(self, scale_factor: f64) -> Option<Point> {
         self.position(scale_factor)
-            .filter(|_| self.held == 0 && self.finger.is_none())
+            .filter(|_| self.held == 0 && !self.placed && self.finger.is_none())
     }
 }
 
@@ -149,5 +153,18 @@ mod tests {
         assert!(!after(press(Button::Left)));
         assert!(!after(WindowEvent::CursorLeft));
         assert!(after(WindowEvent::CursorEnter { x, y }), "let go elsewhere");
+    }
+
+    #[cfg(any(feature = "a11y", all(feature = "automation", target_os = "linux")))]
+    #[test]
+    fn a_placed_mouse_may_hold_a_button_nobody_counted() {
+        let mut pointer = Pointer::mouse(Point::new(30.0, 40.0), 2.0);
+        assert_eq!(pointer.position(2.0), Some(Point::new(30.0, 40.0)));
+        assert_eq!(pointer.at_rest(1.0), None);
+        pointer.update(&WindowEvent::CursorMoved { x: 60.0, y: 80.0 });
+        assert!(
+            pointer.at_rest(1.0).is_some(),
+            "the person's own mouse again"
+        );
     }
 }
