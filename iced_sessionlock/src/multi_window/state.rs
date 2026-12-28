@@ -137,13 +137,13 @@ where
 
     pub fn cursor(&self) -> IcedMouse::Cursor {
         self.pointer
-            .position()
+            .position(self.application_scale_factor)
             .map(IcedMouse::Cursor::Available)
             .unwrap_or(IcedMouse::Cursor::Unavailable)
     }
 
     pub fn update(&mut self, event: &WindowEvent, application: &Instance<P>) {
-        self.pointer.update(event, self.application_scale_factor);
+        self.pointer.update(event);
 
         match event {
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -208,15 +208,41 @@ fn viewport(
 ) -> Viewport {
     let factor = wayland_scale_factor * application_scale_factor;
     let physical_size = Size::new(
-        (window_size.width as f64 * wayland_scale_factor).ceil() as u32,
-        (window_size.height as f64 * wayland_scale_factor).ceil() as u32,
+        pixels(window_size.width, wayland_scale_factor),
+        pixels(window_size.height, wayland_scale_factor),
     );
     Viewport::with_physical_size(physical_size, factor as f32)
+}
+
+/// The pixels of a surface's side: as many as the compositor shows, which rounds half away from
+/// zero, as the fractional scale protocol does. It squeezes a buffer with one more.
+fn pixels(points: u32, wayland_scale_factor: f64) -> u32 {
+    let pixels = (f64::from(points) * wayland_scale_factor).round() as u32;
+    pixels.max(points.min(1))
 }
 
 fn set_wpviewport_destination(wpviewport: &WpViewport, window_size: Size<u32>) {
     if window_size.width != 0 && window_size.height != 0 {
         // set_destination(0, 0) will panic
         wpviewport.set_destination(window_size.width as i32, window_size.height as i32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_has_the_pixels_the_compositor_shows() {
+        for (points, scale, shown) in [
+            (100, 1.5, 150),
+            (1093, 1.0, 1093),
+            (1093, 1.25, 1366),
+            (1097, 1.75, 1920),
+            (1707, 1.5, 2561),
+        ] {
+            let frame = viewport(Size::new(points, points), scale, 1.0).physical_size();
+            assert_eq!(frame, Size::new(shown, shown), "{points} at {scale}");
+        }
     }
 }

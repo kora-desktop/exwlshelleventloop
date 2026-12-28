@@ -224,7 +224,7 @@ where
                 &mut self.renderer,
                 self.state.text_color(),
                 self.state.background_color(),
-                &Rectangle::new(Point::ORIGIN, self.state.viewport().logical_size()),
+                &Rectangle::new(Point::ORIGIN, self.state.layout_size()),
             );
         }
     }
