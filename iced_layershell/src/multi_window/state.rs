@@ -123,14 +123,15 @@ where
         self.window_size
     }
 
-    /// using viewport physical size and wayland scale factor to calculate the actual window size.
-    /// The result may contain fractions.
+    /// The window's size with what its last pixels show past it, a part of a point.
     pub fn window_size_f32(&self) -> Size<f32> {
-        let physical_size = self.viewport.physical_size();
-        Size::new(
-            (physical_size.width as f64 / self.wayland_scale_factor) as f32,
-            (physical_size.height as f64 / self.wayland_scale_factor) as f32,
-        )
+        drawn(self.window_size, self.wayland_scale_factor)
+    }
+
+    /// The size to lay the interface out at, in the application's points: all of the window
+    /// that is shown. `viewport().logical_size()` may be a part of a point short of it.
+    pub fn layout_size(&self) -> Size<f32> {
+        self.window_size_f32() / self.application_scale_factor as f32
     }
 
     pub fn wayland_scale_factor(&self) -> f64 {
@@ -267,15 +268,118 @@ fn viewport(
 ) -> Viewport {
     let factor = wayland_scale_factor * application_scale_factor;
     let physical_size = Size::new(
-        (window_size.width as f64 * wayland_scale_factor).ceil() as u32,
-        (window_size.height as f64 * wayland_scale_factor).ceil() as u32,
+        pixels(window_size.width, wayland_scale_factor),
+        pixels(window_size.height, wayland_scale_factor),
     );
     Viewport::with_physical_size(physical_size, factor as f32)
+}
+
+/// The pixels of a surface's side: as many as the compositor shows, which rounds half away from
+/// zero, as the fractional scale protocol does. It squeezes a buffer with one more.
+fn pixels(points: u32, wayland_scale_factor: f64) -> u32 {
+    let pixels = (f64::from(points) * wayland_scale_factor).round() as u32;
+    pixels.max(points.min(1))
+}
+
+/// A surface in its own points up to the end of its last pixels, which may lie past its size.
+/// Where they end short of it the size stands: a text measured to fill it would wrap in less.
+fn drawn(window_size: Size<u32>, wayland_scale_factor: f64) -> Size {
+    let side = |points: u32| {
+        let shown = f64::from(pixels(points, wayland_scale_factor)) / wayland_scale_factor;
+        shown.max(f64::from(points)) as f32
+    };
+    Size::new(side(window_size.width), side(window_size.height))
 }
 
 fn set_wpviewport_destination(wpviewport: &WpViewport, window_size: Size<u32>) {
     if window_size.width != 0 && window_size.height != 0 {
         // set_destination(0, 0) will panic
         wpviewport.set_destination(window_size.width as i32, window_size.height as i32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::widget::{container, space};
+    use iced_core::{Element, Font, Length, Pixels, Theme, mouse, renderer};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+
+    const SCALES: [f64; 7] = [1.0, 1.1, 1.25, 4.0 / 3.0, 1.5, 1.75, 2.0];
+
+    #[test]
+    fn a_frame_has_the_pixels_the_compositor_shows() {
+        for (points, scale, shown) in [
+            (100, 1.5, 150),
+            (333, 1.0, 333),
+            (333, 1.25, 416),
+            (334, 1.25, 418),
+            (333, 1.5, 500),
+            (333, 1.75, 583),
+            (1, 0.4, 1),
+            (0, 1.5, 0),
+        ] {
+            let frame = viewport(Size::new(points, points), scale, 1.0).physical_size();
+            assert_eq!(frame, Size::new(shown, shown), "{points} at {scale}");
+        }
+    }
+
+    #[test]
+    fn an_interface_has_all_the_points_of_its_surface() {
+        for scale in SCALES {
+            for points in 1..2000 {
+                let width = drawn(Size::new(points, points), scale).width;
+                let past = f64::from(width) - f64::from(points);
+                assert!(
+                    (0.0..=0.5001 / scale).contains(&past),
+                    "{points} at {scale}: {width}"
+                );
+            }
+        }
+    }
+
+    /// Black on white, so a pixel the interface leaves bare or covers in part is a light one.
+    #[test]
+    fn an_interface_covers_every_pixel_of_its_frame() {
+        let backend = Some("tiny-skia");
+        let new = <iced::Renderer as renderer::Headless>::new(Font::DEFAULT, Pixels(16.0), backend);
+        let mut renderer = futures::executor::block_on(new).expect("draws without a GPU");
+        let mut light = Vec::new();
+        for scale in SCALES {
+            for points in 21..=24 {
+                let size = Size::new(points, points);
+                let frame = viewport(size, scale, 1.0);
+                let black = container::Style {
+                    background: Some(Color::BLACK.into()),
+                    snap: false,
+                    ..container::Style::default()
+                };
+                let card: Element<'_, (), Theme, iced::Renderer> = container(space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(move |_| black)
+                    .into();
+                let mut ui =
+                    UserInterface::build(card, drawn(size, scale), Cache::default(), &mut renderer);
+                let style = renderer::Style::default();
+                ui.draw(
+                    &mut renderer,
+                    &Theme::Light,
+                    &style,
+                    mouse::Cursor::Unavailable,
+                );
+                let pixels = renderer::Headless::screenshot(
+                    &mut renderer,
+                    frame.physical_size(),
+                    frame.scale_factor(),
+                    Color::WHITE,
+                );
+                let lightest = pixels.chunks(4).map(|pixel| pixel[0]).max();
+                if lightest > Some(8) {
+                    light.push(format!("{points} at {scale}: {lightest:?}"));
+                }
+            }
+        }
+        assert!(light.is_empty(), "bare pixels:\n{}", light.join("\n"));
     }
 }

@@ -673,7 +673,7 @@ where
                 let layout_span = iced_debug::layout(iced_id);
                 window.state.update_view_port(width, height, scale_float);
                 window.renderer.hint(window.state.viewport().scale_factor());
-                let logical_size = window.state.viewport().logical_size();
+                let logical_size = window.state.layout_size();
                 // A stale window is rebuilt at the new size, which lays it out
                 // already — relayout only what was live and still sized to the old
                 // viewport.
@@ -740,7 +740,7 @@ where
                 iced_id,
                 user_interface::Cache::default(),
                 &mut window.renderer,
-                window.state.viewport().logical_size(),
+                window.state.layout_size(),
             );
 
             events.push(IcedEvent::Window(IcedWindowEvent::Opened {
@@ -766,7 +766,7 @@ where
             .as_mut()
             .expect("The compositor should have been created");
 
-        let logical_size = window.state.viewport().logical_size();
+        let logical_size = window.state.layout_size();
         let mut ui = self
             .user_interfaces
             .ui_mut(&iced_id, &mut window.renderer, logical_size)
@@ -861,7 +861,6 @@ where
         {
             auto_size_handled_predraw = true;
             relaid_out = true;
-            let window_size = window.state.window_size();
 
             // Get max bounds
             let (max_width, max_height) = self
@@ -922,7 +921,7 @@ where
                     layer_shell_window.scale_float(),
                 );
                 window.renderer.hint(window.state.viewport().scale_factor());
-                ui = ui.relayout(window.state.viewport().logical_size(), &mut window.renderer);
+                ui = ui.relayout(window.state.layout_size(), &mut window.renderer);
 
                 // update_view_port just changed the viewport's physical size, but the
                 // per-frame wgpu reconfigure above already ran with the OLD size and
@@ -946,8 +945,7 @@ where
                     .insert(iced_id, (measured_width, measured_height));
             } else {
                 // No size change: relayout back to the current size for the draw.
-                let current_bounds = Size::new(window_size.width as f32, window_size.height as f32);
-                ui = ui.relayout(current_bounds, &mut window.renderer);
+                ui = ui.relayout(window.state.layout_size(), &mut window.renderer);
             }
             // The resize (if any) is applied above; nothing is deferred to post-draw.
             None
@@ -994,8 +992,7 @@ where
                         new_height
                     );
                     // Relayout back to window size for draw
-                    let current_bounds = Size::new(window_size.width, window_size.height);
-                    ui = ui.relayout(current_bounds, &mut window.renderer);
+                    ui = ui.relayout(window.state.layout_size(), &mut window.renderer);
                     None
                 } else {
                     tracing::debug!(
@@ -1654,7 +1651,7 @@ where
                     let Some(window) = self.window_manager.get_mut(id) else {
                         continue;
                     };
-                    let logical_size = window.state.viewport().logical_size();
+                    let logical_size = window.state.layout_size();
                     if let Some(mut ui) =
                         self.user_interfaces
                             .ui_mut(&id, &mut window.renderer, logical_size)
@@ -1682,7 +1679,7 @@ where
             let Some(window) = self.window_manager.get_mut(*id) else {
                 continue;
             };
-            let logical_size = window.state.viewport().logical_size();
+            let logical_size = window.state.layout_size();
             let Some(mut ui) = self
                 .user_interfaces
                 .ui_mut(id, &mut window.renderer, logical_size)
@@ -1862,7 +1859,7 @@ where
                         let surface = Surface::new(
                             iced_id,
                             is_popup(window.id),
-                            window.state.viewport().logical_size(),
+                            window.state.layout_size(),
                             window.state.viewport().scale_factor(),
                             focused == Some(iced_id),
                         );
@@ -1898,7 +1895,7 @@ where
                         continue;
                     }
 
-                    let logical_size = window.state.viewport().logical_size();
+                    let logical_size = window.state.layout_size();
 
                     if let Some(mut ui) =
                         user_interfaces.ui_mut(&iced_id, &mut window.renderer, logical_size)
@@ -2674,7 +2671,7 @@ where
             };
 
             let interact_span = iced_debug::interact(iced_id);
-            let logical_size = window.state.viewport().logical_size();
+            let logical_size = window.state.layout_size();
             let (ui_state, statuses) = self
                 .user_interfaces
                 .ui_mut(&iced_id, &mut window.renderer, logical_size)
@@ -3251,7 +3248,7 @@ pub(crate) fn run_action<P, C, E: Executor>(
                 // kind of suboptimal that we have to iterate over all windows, but since an operation does not have
                 // a window id associated with it, this is the best we can do for now
                 for (id, window) in window_manager.iter_mut() {
-                    let logical_size = window.state.viewport().logical_size();
+                    let logical_size = window.state.layout_size();
                     if let Some(mut ui) =
                         user_interfaces.ui_mut(&id, &mut window.renderer, logical_size)
                     {
