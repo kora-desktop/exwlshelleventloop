@@ -785,6 +785,11 @@ where
             cursor
         };
 
+        if let Some(position) = window.state.rescaled_mouse()
+            && cursor.position().is_some()
+        {
+            events.push(IcedEvent::Mouse(mouse::Event::CursorMoved { position }));
+        }
         events.push(IcedEvent::Window(IcedWindowEvent::RedrawRequested(
             Instant::now(),
         )));

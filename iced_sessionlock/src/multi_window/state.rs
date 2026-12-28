@@ -137,13 +137,13 @@ where
 
     pub fn cursor(&self) -> IcedMouse::Cursor {
         self.pointer
-            .position()
+            .position(self.application_scale_factor)
             .map(IcedMouse::Cursor::Available)
             .unwrap_or(IcedMouse::Cursor::Unavailable)
     }
 
     pub fn update(&mut self, event: &WindowEvent, application: &Instance<P>) {
-        self.pointer.update(event, self.application_scale_factor);
+        self.pointer.update(event);
 
         match event {
             WindowEvent::ModifiersChanged(modifiers) => {

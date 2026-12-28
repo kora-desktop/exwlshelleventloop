@@ -29,6 +29,8 @@ where
     default_theme: P::Theme,
     style: Appearance,
     pointer: Pointer,
+    /// The application changed its scale, and has not heard where the mouse is since.
+    rescaled: bool,
     modifiers: ModifiersState,
     wpviewport: WpViewport,
     toplevel: Option<XdgToplevel>,
@@ -90,6 +92,7 @@ where
             default_theme,
             style,
             pointer: Pointer::default(),
+            rescaled: false,
             modifiers: ModifiersState::default(),
             wpviewport,
             toplevel,
@@ -160,7 +163,7 @@ where
     /// compositor's pointer doesn't move.
     #[cfg(any(feature = "a11y", all(feature = "automation", target_os = "linux")))]
     pub fn place_cursor(&mut self, position: Point) {
-        self.pointer = Pointer::mouse(position);
+        self.pointer = Pointer::mouse(position, self.application_scale_factor);
     }
 
     /// Forgets the cursor the automation door placed, as when a pointer leaves.
@@ -171,18 +174,25 @@ where
 
     /// Where the mouse or the finger is, whichever was used last.
     pub fn pointer_position(&self) -> Option<Point> {
-        self.pointer.position()
+        self.pointer.position(self.application_scale_factor)
+    }
+
+    /// The new place of a mouse at rest, once after each new scale of the application: no
+    /// event comes for it, and the application knows places only from events.
+    pub fn rescaled_mouse(&mut self) -> Option<Point> {
+        std::mem::take(&mut self.rescaled)
+            .then(|| self.pointer.at_rest(self.application_scale_factor))
+            .flatten()
     }
 
     pub fn cursor(&self) -> IcedMouse::Cursor {
-        self.pointer
-            .position()
+        self.pointer_position()
             .map(IcedMouse::Cursor::Available)
             .unwrap_or(IcedMouse::Cursor::Unavailable)
     }
 
     pub fn update(&mut self, event: &WindowEvent, application: &Instance<P>) {
-        self.pointer.update(event, self.application_scale_factor);
+        self.pointer.update(event);
 
         match event {
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -219,6 +229,7 @@ where
         if self.application_scale_factor != new_scale_factor {
             self.application_scale_factor = new_scale_factor;
             self.resize_viewport();
+            self.rescaled = true;
         }
         self.theme = application.theme(self.id);
         self.style = application.style(self.theme());
