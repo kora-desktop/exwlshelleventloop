@@ -8,6 +8,7 @@ use iced_runtime::{
 };
 use std::{collections::HashMap, mem};
 
+pub(crate) mod fitted;
 #[cfg(all(test, debug_assertions))]
 mod tests;
 
@@ -217,7 +218,7 @@ where
         self.stale.remove(&id);
 
         let view_span = iced_debug::view(id);
-        let view = self.application.view(id);
+        let view = fitted::fitted(self.application.view(id));
         view_span.finish();
 
         let layout_span = iced_debug::layout(id);

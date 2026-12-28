@@ -301,7 +301,9 @@ fn set_wpviewport_destination(wpviewport: &WpViewport, window_size: Size<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::user_interface::fitted::fitted;
     use iced::widget::{container, space};
+    use iced_core::renderer::Headless;
     use iced_core::{Element, Font, Length, Pixels, Theme, mouse, renderer};
     use iced_runtime::user_interface::{Cache, UserInterface};
 
@@ -340,13 +342,16 @@ mod tests {
 
     /// Black on white, so a pixel the interface leaves bare or covers in part is a light one.
     #[test]
-    fn an_interface_covers_every_pixel_of_its_frame() {
+    fn a_card_covers_every_pixel_of_the_surface_measured_for_it() {
         let backend = Some("tiny-skia");
-        let new = <iced::Renderer as renderer::Headless>::new(Font::DEFAULT, Pixels(16.0), backend);
+        let new = <iced::Renderer as Headless>::new(Font::DEFAULT, Pixels(16.0), backend);
         let mut renderer = futures::executor::block_on(new).expect("draws without a GPU");
         let mut light = Vec::new();
         for scale in SCALES {
-            for points in 21..=24 {
+            for (points, card) in (21..=24).flat_map(|points| {
+                let own = Length::Fixed(points as f32 - 0.7);
+                [(points, Length::Fill), (points, own)]
+            }) {
                 let size = Size::new(points, points);
                 let frame = viewport(size, scale, 1.0);
                 let black = container::Style {
@@ -354,29 +359,27 @@ mod tests {
                     snap: false,
                     ..container::Style::default()
                 };
-                let card: Element<'_, (), Theme, iced::Renderer> = container(space())
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .style(move |_| black)
-                    .into();
-                let mut ui =
-                    UserInterface::build(card, drawn(size, scale), Cache::default(), &mut renderer);
+                let page: Element<'_, (), Theme, iced::Renderer> = container(
+                    container(space())
+                        .width(card)
+                        .height(card)
+                        .style(move |_| black),
+                )
+                .into();
+                let mut ui = UserInterface::build(
+                    fitted(page),
+                    drawn(size, scale),
+                    Cache::default(),
+                    &mut renderer,
+                );
                 let style = renderer::Style::default();
-                ui.draw(
-                    &mut renderer,
-                    &Theme::Light,
-                    &style,
-                    mouse::Cursor::Unavailable,
-                );
-                let pixels = renderer::Headless::screenshot(
-                    &mut renderer,
-                    frame.physical_size(),
-                    frame.scale_factor(),
-                    Color::WHITE,
-                );
+                let away = mouse::Cursor::Unavailable;
+                ui.draw(&mut renderer, &Theme::Light, &style, away);
+                let pixels =
+                    renderer.screenshot(frame.physical_size(), frame.scale_factor(), Color::WHITE);
                 let lightest = pixels.chunks(4).map(|pixel| pixel[0]).max();
                 if lightest > Some(8) {
-                    light.push(format!("{points} at {scale}: {lightest:?}"));
+                    light.push(format!("{card:?} of {points} at {scale}: {lightest:?}"));
                 }
             }
         }
