@@ -281,9 +281,21 @@ fn a_surface_whose_size_is_never_answered_shows() {
     assert_eq!(fixture.told(), [SET_VISIBLE]);
 }
 
+/// Another notification of the same size: the last one must not come up in its place.
 #[test]
-fn a_surface_that_keeps_its_size_shows_at_once() {
+fn a_surface_that_keeps_its_size_is_drawn_anew_first() {
     let mut fixture = hidden_strip();
+    fixture.state.show_surface(&fixture.surface);
+    assert_eq!(fixture.told(), [], "the last picture is not shown");
+    assert!(fixture.draw(), "and the new one is due at once");
+    assert_eq!(fixture.told(), [SET_VISIBLE]);
+}
+
+/// No pass is due for a frame it cannot draw, so nothing would end the wait.
+#[test]
+fn a_surface_that_keeps_its_size_and_cannot_draw_yet_shows_at_once() {
+    let mut fixture = hidden_strip();
+    fixture.state.units[0].present_available_state = super::PresentAvailableState::Requested;
     fixture.state.show_surface(&fixture.surface);
     assert_eq!(fixture.told(), [SET_VISIBLE]);
 }

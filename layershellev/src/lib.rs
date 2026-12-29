@@ -718,9 +718,9 @@ pub struct WindowStateUnit<T> {
     unanswered_sizes: std::sync::atomic::AtomicU32,
     /// The size of the last picture drawn, `None` before the first.
     drawn_size: Option<(u32, u32)>,
-    /// Shown by the client, but not yet to the compositor: it would show the last picture,
-    /// drawn at another size, so the picture at the new size goes first. It is shown at this
-    /// moment all the same when the compositor has not answered by then.
+    /// Shown by the client, but not yet to the compositor: it would show the last picture, so
+    /// the new one goes first. It is shown at this moment all the same when the compositor has
+    /// not answered a new size by then.
     show_by: Option<Instant>,
     /// Set while the surface is drawn at a size it asked for and the compositor has not
     /// answered yet (see [`WindowState::resize`]).
@@ -4023,7 +4023,7 @@ impl<T: 'static> WindowState<T> {
 
     /// Show a surface that was previously hidden
     ///
-    /// One given another size meanwhile is shown once it is drawn at that size.
+    /// It is shown once it is drawn anew, at the size it was given last.
     pub fn show_surface(&mut self, surface: &WlSurface) {
         let surface_id = surface.id().protocol_id();
 
@@ -4037,12 +4037,17 @@ impl<T: 'static> WindowState<T> {
         // visibility_changed round-trip to trigger one.
         if let Some(unit) = self.unit_of_surface(surface) {
             unit.request_refresh(RefreshRequest::NextFrame);
-            if can_hide && was_hidden && (!unit.size_known() || unit.drawn_size != Some(unit.size))
-            {
+            // The compositor would open it on the last picture, which may say something else by
+            // now. One that cannot draw yet at the size it has shows all the same.
+            let redraws = !unit.size_known()
+                || unit.drawn_size != Some(unit.size)
+                || (unit.configured
+                    && unit.present_available_state == PresentAvailableState::Available);
+            if can_hide && was_hidden && redraws {
                 unit.show_by = Some(Instant::now() + SHOW_WAIT);
             }
             if unit.show_by.is_some() {
-                log::debug!("Surface {surface_id} is shown once drawn at its new size");
+                log::debug!("Surface {surface_id} is shown once drawn anew");
                 if let Some(ref conn) = self.connection {
                     let _ = conn.flush();
                 }
