@@ -2557,6 +2557,20 @@ where
             }
             #[cfg(not(feature = "foreign-toplevel"))]
             LayershellCustomAction::ToplevelAction(action) => match action {},
+            #[cfg(feature = "foreign-toplevel")]
+            LayershellCustomAction::SetToplevelRectangle {
+                toplevel,
+                rectangle,
+            } => {
+                ref_layer_shell_window!(ev, iced_id, layer_shell_id, layer_shell_window);
+                let surface = layer_shell_window.get_wlsurface().clone();
+                let rectangle = rectangle.map(|r| (r.x, r.y, r.width, r.height));
+                ev.set_toplevel_rectangle(toplevel, &surface, rectangle);
+            }
+            #[cfg(not(feature = "foreign-toplevel"))]
+            LayershellCustomAction::SetToplevelRectangle { .. } => {
+                tracing::warn!("SetToplevelRectangle needs the `foreign-toplevel` feature");
+            }
             #[cfg(feature = "screencopy")]
             LayershellCustomAction::ScreencopyAction(action) => {
                 log::debug!("Processing ScreencopyAction: {:?}", action);

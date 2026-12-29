@@ -318,6 +318,14 @@ pub enum LayershellCustomAction {
     },
     /// Execute a toplevel action (activate, close, minimize, etc.)
     ToplevelAction(ToplevelAction),
+    /// Name the part of this surface, in its own logical pixels, that stands for the window
+    /// `toplevel` (the id a `ToplevelAction` takes): the compositor may send the window there
+    /// as it is minimized. `None` takes it back. Ignored, with a warning in the log, for an
+    /// empty rectangle and where the compositor offers no toplevel management.
+    SetToplevelRectangle {
+        toplevel: u32,
+        rectangle: Option<iced_core::Rectangle<i32>>,
+    },
     /// Execute a screencopy action (capture a toplevel window screenshot)
     ScreencopyAction(ScreencopyAction),
     /// Show, add or remove a desktop.

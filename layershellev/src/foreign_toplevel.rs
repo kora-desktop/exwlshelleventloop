@@ -811,6 +811,43 @@ pub fn execute_toplevel_action<D: ForeignToplevelHandler>(
     execute_wlr_action(handle, action, seat)
 }
 
+/// Tell the compositor which part of `surface` stands for `toplevel`, as `(x, y, width,
+/// height)` in the surface's own logical pixels, or with `None` that none does any more.
+/// Returns false, and sends nothing, for an empty rectangle, for a window that is gone and
+/// where the compositor offers no toplevel management.
+pub fn set_toplevel_rectangle<D: ForeignToplevelHandler>(
+    state: &D,
+    toplevel: u32,
+    surface: &wayland_client::protocol::wl_surface::WlSurface,
+    rectangle: Option<(i32, i32, i32, i32)>,
+) -> bool {
+    // An empty size takes a rectangle back; a negative one is a protocol error.
+    let (x, y, width, height) = match rectangle {
+        Some((_, _, width, height)) if width <= 0 || height <= 0 => {
+            log::warn!("Toplevel rectangle dropped: {width}x{height} is empty");
+            return false;
+        }
+        Some(rectangle) => rectangle,
+        None => (0, 0, 0, 0),
+    };
+    #[cfg(feature = "cosmic-toplevel")]
+    if let (Some(manager), Some(handle)) = (
+        state.get_cosmic_toplevel_manager(),
+        state.get_cosmic_toplevel_handle(toplevel),
+    ) {
+        manager.set_rectangle(handle, surface, x, y, width, height);
+        return true;
+    }
+    let Some(handle) = state.get_toplevel_handle(toplevel) else {
+        log::warn!(
+            "Toplevel rectangle dropped: toplevel {toplevel} is gone, or the compositor offers no toplevel management"
+        );
+        return false;
+    };
+    handle.set_rectangle(surface, x, y, width, height);
+    true
+}
+
 /// Ask the compositor to move `toplevel` to `desktop`. False when the compositor
 /// cannot, or when the window or the desktop is gone or not on an output.
 #[cfg(all(feature = "cosmic-toplevel", feature = "workspaces"))]
@@ -964,10 +1001,12 @@ fn execute_wlr_action(
 }
 
 #[cfg(all(test, feature = "cosmic-toplevel"))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{WindowState, ZxdgOutputInfo};
+    use std::io::Read;
     use std::os::unix::net::UnixStream;
+    use wayland_client::protocol::{wl_compositor::WlCompositor, wl_surface::WlSurface};
     use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_v1::ZxdgOutputV1;
 
     #[test]
@@ -1038,5 +1077,100 @@ mod tests {
             },
         );
         assert_eq!(info(&mut state), vec![at("eDP-1", 200, 640)]);
+    }
+
+    /// The requests the client sent to its non-blocking `peer` since the last call:
+    /// (sender, opcode, arguments).
+    pub(crate) fn sent(
+        connection: &Connection,
+        peer: &mut UnixStream,
+    ) -> Vec<(u32, u32, Vec<u32>)> {
+        connection.flush().unwrap();
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while let Ok(n) = peer.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&chunk[..n]);
+        }
+        let words: Vec<u32> = bytes
+            .chunks_exact(4)
+            .map(|w| u32::from_ne_bytes(w.try_into().unwrap()))
+            .collect();
+        let mut messages = Vec::new();
+        let mut at = 0;
+        while at + 2 <= words.len() {
+            let len = (words[at + 1] >> 16) as usize / 4;
+            messages.push((
+                words[at],
+                words[at + 1] & 0xffff,
+                words[at + 2..at + len].to_vec(),
+            ));
+            at += len;
+        }
+        messages
+    }
+
+    #[test]
+    fn a_window_s_rectangle_is_named_on_a_surface_and_taken_back() {
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let connection = Connection::from_socket(socket).unwrap();
+        let queue = connection.new_event_queue::<WindowState<()>>();
+        let qh = queue.handle();
+        let registry = connection.display().get_registry(&qh, ());
+        let surface: WlSurface = registry
+            .bind::<WlCompositor, _, _>(1, 6, &qh, ())
+            .create_surface(&qh, ());
+        let mut state = WindowState::<()>::new("toplevel-rectangle-test");
+        let place = Some((1540, -8, 300, 96));
+        let mut sent = || self::sent(&connection, &mut peer);
+        sent();
+
+        assert!(
+            !set_toplevel_rectangle(&state, 5, &surface, place),
+            "no toplevel management"
+        );
+        assert!(sent().is_empty());
+
+        // Bound by hand so the requests carry live objects; a compositor sends these.
+        let wlr =
+            registry.bind::<ZwlrForeignToplevelHandleV1, _, _>(2, 3, &qh, ToplevelHandleUserData);
+        state.foreign_toplevel_handles.insert(5, wlr.clone());
+        sent();
+        assert!(set_toplevel_rectangle(&state, 5, &surface, place));
+        let [window, on] = [wlr.id(), surface.id()].map(|id| id.protocol_id());
+        // set_rectangle is request 6 of the wlr handle.
+        assert_eq!(sent(), [(window, 6, vec![on, 1540, -8i32 as u32, 300, 96])]);
+
+        let manager =
+            registry.bind::<ZcosmicToplevelManagerV1, _, _>(3, 1, &qh, CosmicToplevelManagerData);
+        let handle = registry.bind::<ZcosmicToplevelHandleV1, _, _>(
+            4,
+            1,
+            &qh,
+            CosmicToplevelHandleData { ext_handle_id: 5 },
+        );
+        state.cosmic_toplevel_manager = Some(manager.clone());
+        state.cosmic_toplevel_handles.insert(5, handle.clone());
+        sent();
+        for empty in [(0, 0, 0, 96), (0, 0, 300, -1)] {
+            assert!(!set_toplevel_rectangle(&state, 5, &surface, Some(empty)));
+        }
+        assert!(!set_toplevel_rectangle(&state, 6, &surface, place), "gone");
+        assert!(sent().is_empty());
+
+        assert!(set_toplevel_rectangle(&state, 5, &surface, place));
+        assert!(set_toplevel_rectangle(&state, 5, &surface, None));
+        let [manager, window] = [manager.id(), handle.id()].map(|id| id.protocol_id());
+        // set_rectangle is request 9 of the COSMIC manager.
+        assert_eq!(
+            sent(),
+            [
+                (manager, 9, vec![window, on, 1540, -8i32 as u32, 300, 96]),
+                (manager, 9, vec![window, on, 0, 0, 0, 0]),
+            ]
+        );
     }
 }

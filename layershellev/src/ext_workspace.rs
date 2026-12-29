@@ -668,7 +668,6 @@ mod tests {
         };
         use cosmic_protocols::toplevel_info::v1::client::zcosmic_toplevel_handle_v1::ZcosmicToplevelHandleV1;
         use cosmic_protocols::toplevel_management::v1::client::zcosmic_toplevel_manager_v1::ZcosmicToplevelManagerV1;
-        use std::io::Read;
 
         let (socket, mut peer) = UnixStream::pair().unwrap();
         peer.set_nonblocking(true).unwrap();
@@ -682,34 +681,7 @@ mod tests {
             toplevel: 5,
             desktop: 10,
         };
-        // The requests the client sent since the last call: (sender, opcode, args).
-        let mut sent = || {
-            connection.flush().unwrap();
-            let mut bytes = Vec::new();
-            let mut chunk = [0u8; 4096];
-            while let Ok(n) = peer.read(&mut chunk) {
-                if n == 0 {
-                    break;
-                }
-                bytes.extend_from_slice(&chunk[..n]);
-            }
-            let words: Vec<u32> = bytes
-                .chunks_exact(4)
-                .map(|w| u32::from_ne_bytes(w.try_into().unwrap()))
-                .collect();
-            let mut messages = Vec::new();
-            let mut at = 0;
-            while at + 2 <= words.len() {
-                let len = (words[at + 1] >> 16) as usize / 4;
-                messages.push((
-                    words[at],
-                    words[at + 1] & 0xffff,
-                    words[at + 2..at + len].to_vec(),
-                ));
-                at += len;
-            }
-            messages
-        };
+        let mut sent = || crate::foreign_toplevel::tests::sent(&connection, &mut peer);
         sent();
 
         assert!(
