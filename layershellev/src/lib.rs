@@ -2167,6 +2167,21 @@ impl<T> WindowState<T> {
         foreign_toplevel::execute_toplevel_action(self, action, self.seat.as_ref())
     }
 
+    /// Name the part of `surface` that stands for a window, where the compositor may send
+    /// it as it is minimized. See [`foreign_toplevel::set_toplevel_rectangle`].
+    #[cfg(feature = "foreign-toplevel")]
+    pub fn set_toplevel_rectangle(
+        &self,
+        toplevel: u32,
+        surface: &WlSurface,
+        rectangle: Option<(i32, i32, i32, i32)>,
+    ) -> bool
+    where
+        T: 'static,
+    {
+        foreign_toplevel::set_toplevel_rectangle(self, toplevel, surface, rectangle)
+    }
+
     /// Execute a screencopy action (capture a toplevel window screenshot)
     ///
     /// Requires the `screencopy` feature.
