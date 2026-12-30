@@ -23,7 +23,7 @@ jobs:
             # git and jq are for the sign-in to our private repositories below
             - name: Install Deps
               run: pacman -Syu --noconfirm base-devel git jq libxkbcommon pango wayland
-            - uses: actions/checkout@v6
+            - uses: actions/checkout@v7
             - uses: kora-desktop/ci-actions/git-auth@v1
               with:
                 client-id: ${{ vars.CI_APP_CLIENT_ID }}
@@ -58,7 +58,7 @@ jobs:
             # git and jq are for the sign-in to our private repositories below
             - name: Install Deps
               run: pacman -Syu --noconfirm base-devel git jq libxkbcommon pango wayland
-            - uses: actions/checkout@v6
+            - uses: actions/checkout@v7
             - uses: kora-desktop/ci-actions/git-auth@v1
               with:
                 client-id: ${{ vars.CI_APP_CLIENT_ID }}
